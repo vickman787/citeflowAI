@@ -1,0 +1,83 @@
+{
+  "active": true,
+  "authentication": {
+    "schemes": []
+  },
+  "capabilities": {
+    "extensions": [
+      {
+        "uri": "https://docs.concordium.com/a2a-extensions/concordium-badge/v1",
+        "description": "Verified by Concordium badge — on-chain agent identity in a CIS-8004 registry",
+        "required": false,
+        "params": {
+          "tokenAddress": "ccd:4221332d34e1694168c2a0c0b3fd0f27/cis-2:JyP9YYmdQng9y1zgQERtG",
+          "owner": {
+            "account": "ccd:4221332d34e1694168c2a0c0b3fd0f27:318D53C2iF9ycmzK3QuTBZUjPw8hBLMYdRwAhBQXjiqipPGJV7"
+          },
+          "agentWallet": "ccd:4221332d34e1694168c2a0c0b3fd0f27:318D53C2iF9ycmzK3QuTBZUjPw8hBLMYdRwAhBQXjiqipPGJV7",
+          "contracts": {
+            "cis8004": "ccd:4221332d34e1694168c2a0c0b3fd0f27:12802.0",
+            "cis8": "ccd:4221332d34e1694168c2a0c0b3fd0f27:12801.0"
+          },
+          "services": {
+            "research": "https://citeflowai.xyz/api/agent/research"
+          },
+          "verify": "Resolve tokenAddress via CIS-8004 agent_of; confirm owner + status=Active + card SHA-256 == metadata_hash.",
+          "verification": {
+            "service": "Concordium Agent Registry",
+            "verifyUrl": "https://agent-registry-mcp.concordium.com/v1/badge-check/JyP9YYmdQng9y1zgQERtG",
+            "mcp": "https://agent-registry-mcp.concordium.com/mcp",
+            "docs": "https://docs.concordium.com/en/mainnet/technical-reference/agent-registry/concordium-badge.html"
+          }
+        }
+      }
+    ],
+    "pushNotifications": false,
+    "streaming": false
+  },
+  "defaultInputModes": [
+    "text/plain",
+    "application/json"
+  ],
+  "defaultOutputModes": [
+    "text/plain",
+    "application/json"
+  ],
+  "description": "The research agent that pays its sources. Ask a research question; CiteFlow answers only from registered, ownership-verified sources and pays every source it cites from your escrowed budget.",
+  "documentationUrl": "https://github.com/vickman787/citeflowAI/tree/concordium",
+  "name": "CiteFlow",
+  "provider": {
+    "organization": "CiteFlow",
+    "url": "https://citeflowai.xyz"
+  },
+  "services": [
+    {
+      "endpoint": "https://citeflowai.xyz/api/agent/research",
+      "name": "x402",
+      "version": "1.0"
+    }
+  ],
+  "skills": [
+    {
+      "description": "Ask a research question. CiteFlow answers only from registered, ownership-verified sources and pays every source it actually cites from your escrowed budget. Paid per call over x402; unspent budget is refunded.",
+      "id": "citeflow-research",
+      "name": "Research with paid citations",
+      "tags": [
+        "research",
+        "citations",
+        "x402",
+        "mcp"
+      ]
+    }
+  ],
+  "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+  "url": "https://citeflowai.xyz/.well-known/agent-card.json",
+  "version": "1.0.0",
+  "x402Support": true,
+  "registrations": [
+    {
+      "agentId": 1783,
+      "agentRegistry": "ccd:4221332d34e1694168c2a0c0b3fd0f27:12802.0"
+    }
+  ]
+}
