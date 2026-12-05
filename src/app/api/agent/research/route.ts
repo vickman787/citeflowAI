@@ -3,12 +3,22 @@ import {
   RESEARCH_PAYMENT_ACCEPTS,
   getGatewayRequirement,
   getGatewayFacilitator,
+  getConcordiumResearchAccept,
 } from '@/lib/x402/server'
+import {
+  buildConcordiumRequirement,
+  extractConcordiumTxIdentity,
+  getConcordiumConfig,
+  getConcordiumFeePayer,
+  settleConcordiumPayment,
+  verifyConcordiumPayment,
+} from '@/lib/x402/concordium'
 import { getTreasuryAddress } from '@/lib/circle-credentials'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { runResearchAgent } from '@/lib/ai/research-agent'
 import { verifyEip3009Payment, settleEip3009Payment } from '@/lib/x402/eip3009'
 import { NETWORKS } from '@/lib/network'
+import { queueResearchAnchor } from '@/lib/concordium/anchoring'
 
 const GATEWAY_WALLETS = [
   NETWORKS['arc-mainnet'].gatewayWallet.toLowerCase(),
@@ -44,6 +54,17 @@ export async function GET(request: NextRequest) {
 
   // 1. Initial 402 challenge when no payment payload is provided
   if (!parsedPayment) {
+    // The Concordium requirement is appended only when that rail is usable
+    // right now (configured + facilitator reachable). Otherwise the challenge
+    // lists the Arc rails only, so it never advertises a payment that cannot
+    // settle.
+    const accepts: unknown[] = [...RESEARCH_PAYMENT_ACCEPTS]
+    try {
+      const ccdAccept = await getConcordiumResearchAccept()
+      if (ccdAccept) accepts.push(ccdAccept)
+    } catch (ccdErr: any) {
+      console.error('Concordium 402 requirement unavailable:', ccdErr?.message || ccdErr)
+    }
     const challengeBody = {
       x402Version: 2,
       error: 'Payment required',
@@ -52,7 +73,7 @@ export async function GET(request: NextRequest) {
         description: 'CiteFlow AI grounded research answer, agent-payable via x402',
         mimeType: 'application/json',
       },
-      accepts: RESEARCH_PAYMENT_ACCEPTS,
+      accepts,
     }
     const challengeBase64 = Buffer.from(JSON.stringify(challengeBody)).toString('base64')
     return NextResponse.json(challengeBody, {
@@ -71,6 +92,328 @@ export async function GET(request: NextRequest) {
     GATEWAY_WALLETS.includes(
       String(parsedPayment?.accepted?.extra?.verifyingContract || '').toLowerCase()
     )
+
+  // Concordium x402 rail (testnet, sponsored CCD payment).
+  //
+  // Detected first by the accepted network: a `ccd:` payment must never fall
+  // through to the EIP-3009 branch below, which would reject it as an
+  // unsupported network. The payment rail is Concordium only — the research
+  // corpus and creator payouts stay on Arc testnet in v1 (see below).
+  const ccdAcceptedNetwork =
+    parsedPayment?.accepted?.network || parsedPayment?.network || ''
+  const isConcordium =
+    typeof ccdAcceptedNetwork === 'string' && ccdAcceptedNetwork.startsWith('ccd:')
+
+  if (isConcordium) {
+    const ccdQuery = request.nextUrl.searchParams.get('q')
+    if (!ccdQuery || ccdQuery.trim().length < 5) {
+      return NextResponse.json(
+        { error: 'Missing or too short "q" query parameter (min 5 characters)' },
+        { status: 400 }
+      )
+    }
+
+    const ccdConfig = getConcordiumConfig()
+    if (!ccdConfig) {
+      return NextResponse.json(
+        { error: 'Concordium payments are not configured on this server' },
+        { status: 500 }
+      )
+    }
+
+    // The payment's own network is authoritative. Only the Concordium testnet
+    // this server is configured for may pay.
+    if (ccdAcceptedNetwork !== ccdConfig.network) {
+      return NextResponse.json(
+        { error: `Unsupported Concordium network: ${ccdAcceptedNetwork}` },
+        { status: 400 }
+      )
+    }
+
+    // The facilitator's sponsor account, fetched live from /supported. Without
+    // it no requirement can be built and the payment cannot be verified.
+    const ccdFeePayer = await getConcordiumFeePayer(ccdConfig)
+    if (!ccdFeePayer) {
+      return NextResponse.json(
+        {
+          error: 'Payment verification failed',
+          details: 'Concordium facilitator unavailable (check the facilitator API key)',
+        },
+        { status: 402 }
+      )
+    }
+
+    // Our own canonical requirement: a client must not be able to redirect the
+    // payment by echoing different amount / asset / payTo in `accepted`.
+    const ccdRequirement = buildConcordiumRequirement(ccdConfig, ccdFeePayer)
+
+    const ccdIdentity = extractConcordiumTxIdentity(parsedPayment)
+    if (!ccdIdentity) {
+      return NextResponse.json(
+        { error: 'Malformed Concordium payment payload', details: 'Missing signedTransaction header (sender/nonce)' },
+        { status: 402 }
+      )
+    }
+
+    let ccdVerify: { isValid: boolean; payer: string; invalidReason: string }
+    try {
+      ccdVerify = await verifyConcordiumPayment(ccdConfig, parsedPayment, ccdRequirement)
+    } catch (verifyErr: any) {
+      console.error('Concordium verify error:', verifyErr)
+      return NextResponse.json(
+        { error: 'Payment verification failed', details: verifyErr.message },
+        { status: 402 }
+      )
+    }
+
+    if (!ccdVerify.isValid || !ccdVerify.payer) {
+      return NextResponse.json(
+        { error: 'Payment verification failed', details: ccdVerify.invalidReason || 'requirements not satisfied' },
+        { status: 402 }
+      )
+    }
+
+    // The verified payer must be the account that signed the transaction.
+    if (ccdVerify.payer !== ccdIdentity.sender) {
+      return NextResponse.json(
+        { error: 'Payment verification failed', details: 'Verified payer does not match the transaction sender' },
+        { status: 402 }
+      )
+    }
+
+    const ccdPayer = ccdVerify.payer
+    const ccdBudget = 1.0
+    const supabase = createAdminClient()
+
+    // Replay guard: one signed (sender, nonce) pair funds one research
+    // session. The facilitator also rejects a second settle of the same nonce
+    // (the sender nonce is consumed), but the guard below is what stops a
+    // replayed payload from serving research twice.
+    const { data: ccdPriorUse } = await supabase
+      .from('audit_events')
+      .select('id')
+      .eq('event_type', 'agent_concordium_payment_used')
+      .eq('details->>sender', ccdIdentity.sender)
+      .eq('details->>nonce', ccdIdentity.nonce)
+      .limit(1)
+
+    if (ccdPriorUse && ccdPriorUse.length > 0) {
+      return NextResponse.json(
+        { error: 'This payment authorization has already been used' },
+        { status: 409 }
+      )
+    }
+
+    const { data: ccdSession, error: ccdSessionError } = await supabase
+      .from('research_sessions')
+      .insert({
+        user_id: null,
+        query: ccdQuery,
+        budget_usdc: ccdBudget,
+        status: 'active',
+        network: 'concordium-testnet',
+        payer_address: ccdPayer,
+      })
+      .select('id')
+      .single()
+
+    if (ccdSessionError || !ccdSession) {
+      console.error('Failed to create research session:', ccdSessionError)
+      return NextResponse.json(
+        { error: 'Failed to create research session', details: ccdSessionError?.message },
+        { status: 500 }
+      )
+    }
+
+    const { data: ccdGuard, error: ccdGuardError } = await supabase
+      .from('audit_events')
+      .insert({
+        event_type: 'agent_concordium_payment_used',
+        details: {
+          sender: ccdIdentity.sender,
+          nonce: ccdIdentity.nonce,
+          payer: ccdPayer,
+          sessionId: ccdSession.id,
+          network: 'concordium-testnet',
+        },
+      })
+      .select('id')
+      .single()
+
+    if (ccdGuardError || !ccdGuard) {
+      // 23505 = unique_violation on the partial unique index
+      // (details->>sender, details->>nonce) — the atomic backstop for the
+      // pre-check above.
+      if ((ccdGuardError as any)?.code === '23505') {
+        await supabase.from('research_sessions').update({ status: 'failed' }).eq('id', ccdSession.id)
+        return NextResponse.json(
+          { error: 'This payment authorization has already been used' },
+          { status: 409 }
+        )
+      }
+      console.error('Failed to record Concordium replay guard entry:', ccdGuardError)
+      await supabase.from('research_sessions').update({ status: 'failed' }).eq('id', ccdSession.id)
+      return NextResponse.json({ error: 'Payment replay guard unavailable' }, { status: 500 })
+    }
+
+    try {
+      // Settle first so the buyer's CCD is committed to the treasury before
+      // any creator payout. A session that never settles never pays out.
+      let ccdSettlement: { success: boolean; transaction: string; payer: string; errorReason: string }
+      try {
+        ccdSettlement = await settleConcordiumPayment(ccdConfig, parsedPayment, ccdRequirement)
+      } catch (settleErr: any) {
+        console.error('Concordium settle error:', settleErr)
+        ccdSettlement = { success: false, transaction: '', payer: '', errorReason: settleErr.message }
+      }
+
+      if (!ccdSettlement.success) {
+        // Known facilitator behaviour (x402-foundation/x402#4492): settle can
+        // report failure after the transfer was actually sent. When a tx hash
+        // came back, keep the session pending with the hash so it can be
+        // reconciled on-chain instead of failing outright — and tell the
+        // caller not to pay again.
+        if (ccdSettlement.transaction) {
+          await supabase
+            .from('research_sessions')
+            .update({
+              status: 'funding_pending',
+              funding_transaction_id: ccdSettlement.transaction,
+              payer_address: ccdPayer,
+            })
+            .eq('id', ccdSession.id)
+          return NextResponse.json(
+            {
+              status: 'funding_pending',
+              transactionId: ccdSettlement.transaction,
+              transaction: ccdSettlement.transaction,
+              explorer: `https://testnet.ccdexplorer.io/transaction/${ccdSettlement.transaction}`,
+              message: 'Payment settlement could not be confirmed. Do not pay again; the transaction may have landed and will be reconciled.',
+            },
+            { status: 202 }
+          )
+        }
+        await supabase.from('research_sessions').update({ status: 'failed' }).eq('id', ccdSession.id)
+        return NextResponse.json(
+          { error: 'Payment settlement failed', details: ccdSettlement.errorReason || 'settlement failed' },
+          { status: 402 }
+        )
+      }
+
+      // Record the settled transaction on the guard row, so a replayed payload
+      // carrying the same tx hash is also rejected by transaction.
+      await supabase
+        .from('audit_events')
+        .update({
+          details: {
+            sender: ccdIdentity.sender,
+            nonce: ccdIdentity.nonce,
+            payer: ccdPayer,
+            sessionId: ccdSession.id,
+            network: 'concordium-testnet',
+            transaction: ccdSettlement.transaction,
+          },
+        })
+        .eq('id', ccdGuard.id)
+
+      await supabase
+        .from('research_sessions')
+        .update({ funding_transaction_id: ccdSettlement.transaction })
+        .eq('id', ccdSession.id)
+
+      // Run the research. walletAddress is deliberately undefined: the refund
+      // machinery is USDC/Arc-only, and a Concordium base58 address must never
+      // enter it. So no automatic refund runs for a Concordium-paid session;
+      // the refund case is handled below with CCD-accurate wording and a
+      // manual-reconciliation flag. The working network stays 'arc-testnet':
+      // the corpus and creator payouts live there — the Concordium rail is
+      // the payment rail only in v1, and the 1 CCD is treasury revenue.
+      const ccdResult = await runResearchAgent(
+        ccdSession.id,
+        ccdQuery,
+        ccdBudget,
+        undefined,
+        undefined,
+        undefined,
+        'arc-testnet'
+      )
+
+      const ccdRefunded =
+        (ccdResult as any).refunded === true ||
+        ((ccdResult.citationsUsed?.length ?? 0) === 0 &&
+          (ccdResult.purchasedSources?.length ?? 0) === 0)
+
+      // The stock research-agent text promises a queued USDC refund, which is
+      // wrong for a CCD payment. Rewrite it when a refund was claimed.
+      let ccdAnswer = ccdResult.answer
+      if (ccdRefunded) {
+        ccdAnswer =
+          'No verified source could ground an answer for this question, so no answer was produced. ' +
+          'Your 1 CCD payment is held by the CiteFlow treasury and a CCD refund is pending manual reconciliation — ' +
+          'it has not been refunded automatically. ' +
+          `Payment transaction: ${ccdSettlement.transaction}.`
+      }
+
+      const ccdFinalStatus = ccdRefunded ? 'refund_pending' : 'completed'
+
+      await supabase
+        .from('research_sessions')
+        .update({
+          status: ccdFinalStatus,
+          result: {
+            ...ccdResult,
+            answer: ccdAnswer,
+            concordium: {
+              payer: ccdPayer,
+              transaction: ccdSettlement.transaction,
+              amountMicroCcd: ccdRequirement.amount,
+              asset: 'CCD',
+              refundPending: ccdRefunded,
+            },
+          },
+        })
+        .eq('id', ccdSession.id)
+
+      const ccdPaymentResponseData = {
+        success: true,
+        transaction: ccdSettlement.transaction,
+        network: ccdConfig.network,
+        amount: ccdRequirement.amount,
+        asset: 'CCD',
+        payer: ccdPayer,
+      }
+      const ccdPaymentResponseBase64 = Buffer.from(
+        JSON.stringify(ccdPaymentResponseData)
+      ).toString('base64')
+
+      // Anchor the stored result on Concordium after the response is sent.
+      // Never delays or blocks the answer; failures are recorded visibly.
+      queueResearchAnchor(ccdSession.id)
+
+      return NextResponse.json(
+        {
+          status: ccdFinalStatus,
+          answer: ccdAnswer,
+          citationsUsed: ccdResult.citationsUsed,
+          purchasedSources: ccdResult.purchasedSources,
+          transaction: ccdSettlement.transaction,
+          explorer: `https://testnet.ccdexplorer.io/transaction/${ccdSettlement.transaction}`,
+          verifyUrl: `/api/agent/research/verify?session=${ccdSession.id}`,
+        },
+        {
+          headers: {
+            'PAYMENT-RESPONSE': ccdPaymentResponseBase64,
+            'X-PAYMENT-RESPONSE': ccdPaymentResponseBase64,
+          },
+        }
+      )
+    } catch (ccdErr: any) {
+      try {
+        await supabase.from('research_sessions').update({ status: 'failed' }).eq('id', ccdSession.id)
+      } catch {}
+      return NextResponse.json({ error: ccdErr.message || 'Agent execution failed' }, { status: 500 })
+    }
+  }
 
   // Standard x402 Exact EIP 3009 Rail (OKX Agent Wallet, Goat SDK, universal x402 agents)
   if (!isGatewayBatched) {
@@ -230,6 +573,9 @@ export async function GET(request: NextRequest) {
       }
       const paymentResponseBase64 = Buffer.from(JSON.stringify(paymentResponseData)).toString('base64')
 
+      // Anchor the stored result on Concordium after the response is sent.
+      queueResearchAnchor(session.id)
+
       return NextResponse.json(
         {
           status: finalStatus,
@@ -237,6 +583,7 @@ export async function GET(request: NextRequest) {
           citationsUsed: agentResult.citationsUsed,
           purchasedSources: agentResult.purchasedSources,
           transaction: settlement.txHash,
+          verifyUrl: `/api/agent/research/verify?session=${session.id}`,
         },
         {
           headers: {
@@ -469,6 +816,9 @@ export async function GET(request: NextRequest) {
     }
     const paymentResponseBase64 = Buffer.from(JSON.stringify(paymentResponseData)).toString('base64')
 
+    // Anchor the stored result on Concordium after the response is sent.
+    queueResearchAnchor(session.id)
+
     return NextResponse.json(
       {
         status: finalStatus,
@@ -476,6 +826,7 @@ export async function GET(request: NextRequest) {
         citationsUsed: agentResult.citationsUsed,
         purchasedSources: agentResult.purchasedSources,
         transaction: gwSettlement.transaction,
+        verifyUrl: `/api/agent/research/verify?session=${session.id}`,
       },
       {
         headers: {
