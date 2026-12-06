@@ -64,6 +64,11 @@
       "version": "1.0"
     },
     {
+      "endpoint": "https://citeflowai.xyz/api/agent/research",
+      "name": "concordium-x402",
+      "version": "1.0"
+    },
+    {
       "endpoint": "https://citeflowai.xyz/api/mcp",
       "name": "mcp",
       "version": "1.0"
@@ -76,13 +81,14 @@
   ],
   "skills": [
     {
-      "description": "Ask a research question. CiteFlow answers only from registered, ownership-verified sources and pays every source it actually cites from your escrowed budget. Paid per call over x402; unspent budget is refunded.",
+      "description": "Ask a research question. CiteFlow answers only from registered, ownership-verified sources and pays every source it actually cites from your escrowed budget. Paid per call over x402; unspent budget is refunded. Also payable in CCD on Concordium testnet via x402.",
       "id": "citeflow-research",
       "name": "Research with paid citations",
       "tags": [
         "research",
         "citations",
         "x402",
+        "concordium",
         "mcp",
         "a2a"
       ]
