@@ -35,6 +35,13 @@
     "pushNotifications": false,
     "streaming": false
   },
+  "supportedInterfaces": [
+    {
+      "url": "https://citeflowai.xyz/api/a2a",
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "1.0"
+    }
+  ],
   "defaultInputModes": [
     "text/plain",
     "application/json"
@@ -55,6 +62,16 @@
       "endpoint": "https://citeflowai.xyz/api/agent/research",
       "name": "x402",
       "version": "1.0"
+    },
+    {
+      "endpoint": "https://citeflowai.xyz/api/mcp",
+      "name": "mcp",
+      "version": "1.0"
+    },
+    {
+      "endpoint": "https://citeflowai.xyz/api/a2a",
+      "name": "a2a",
+      "version": "1.0"
     }
   ],
   "skills": [
@@ -66,7 +83,8 @@
         "research",
         "citations",
         "x402",
-        "mcp"
+        "mcp",
+        "a2a"
       ]
     }
   ],
