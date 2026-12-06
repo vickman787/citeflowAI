@@ -1,6 +1,10 @@
 import { x402ResourceServer, x402HTTPResourceServer, type RoutesConfig, type FacilitatorClient } from '@x402/core/server'
 import { BatchFacilitatorClient, GatewayEvmScheme } from '@circle-fin/x402-batching/server'
 import { NETWORKS } from '@/lib/network'
+import {
+  getConcordiumResearchAccept as buildConcordiumResearchAccept,
+  type ConcordiumRequirement,
+} from '@/lib/x402/concordium'
 
 // Circle's testnet and mainnet Gateway facilitators. Kept as BatchFacilitatorClient
 // references (not cast) so the custom batched rail can call verify/settle directly.
@@ -98,6 +102,18 @@ export function getGatewayRequirement(network: string) {
 export function getGatewayFacilitator(network: string): BatchFacilitatorClient {
   return network === 'eip155:5042' ? mainnetFacilitatorClient : testnetFacilitatorClient
 }
+
+// Concordium x402 (testnet) requirement for the research 402 challenge.
+// Returns null when the rail is not usable right now (unconfigured, or the
+// facilitator did not answer /supported): the route then omits the rail from
+// the challenge instead of advertising a payment that cannot settle.
+// The Arc entries above are untouched; the Concordium payTo comes from env
+// only and has no hardcoded fallback.
+export async function getConcordiumResearchAccept(): Promise<ConcordiumRequirement | null> {
+  return buildConcordiumResearchAccept()
+}
+
+export type { ConcordiumRequirement } from '@/lib/x402/concordium'
 
 const routes: RoutesConfig = {
   'GET /api/treasury/fund': {
