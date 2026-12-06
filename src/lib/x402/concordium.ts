@@ -1,9 +1,18 @@
 // Concordium x402 (testnet) — facilitator client + payment requirements.
 //
 // The server side needs no @x402/concordium import: verify/settle are plain
-// HTTPS POSTs to the Concordium-hosted facilitator, the same pattern the fellow
-// Trusted Agents entrant (accountable-report-inbox) runs in production.
-// The package is only a dependency for the test client (test-concordium-x402-*).
+// HTTPS POSTs to the facilitator. The package is only a dependency for the
+// test client (test-concordium-x402-*).
+//
+// Facilitator (current): OpenTab's community facilitator,
+// https://pay.useopentab.com/ — keyless, sponsor pays gas, verified live
+// 2026-12-06. It requires extra.sellerToken (our CIS-8004 agent id, 1783)
+// and a payment-identifier extension on every payment (see API.md in the
+// OoJae/opentab repo). The Concordium-hosted facilitator
+// (https://x402-facilitator.testnet.concordium.com/) remains a fallback:
+// point CONCORDIUM_FACILITATOR_URL at it and set CONCORDIUM_FACILITATOR_API_KEY.
+// Either way the facilitator URL comes from env and the sponsor (feePayer)
+// from the facilitator's /supported at runtime — never hardcoded.
 //
 // Fail-closed: missing config, or any facilitator failure, disables the rail.
 // The 402 challenge must never advertise a rail that cannot settle.
@@ -17,11 +26,14 @@ export const CONCORDIUM_MICROCCD_PER_CCD = 1_000_000
 
 export interface ConcordiumConfig {
   facilitatorUrl: string
-  /** Null when no key is configured: the rail is then advertised nowhere and
-   * no payment can be verified (fail-closed), but the config itself is still
-   * valid so a presented payment gets a clear 402 instead of a 500. */
+  /** Null for keyless facilitators (OpenTab). Sent as X-API-KEY only when
+   * set (Concordium-hosted facilitator). The key is never required for the
+   * rail to be configured — a keyless facilitator verifies fine without it. */
   apiKey: string | null
   treasuryAccount: string
+  /** CIS-8004 agent token id of this agent, as a decimal string. The
+   * facilitator checks payTo == agentWallet(sellerToken) on chain. */
+  sellerToken: string
   /** Price per research call, atomic microCCD units, as a decimal string. */
   priceMicroCcd: string
   network: string
@@ -29,18 +41,23 @@ export interface ConcordiumConfig {
 
 // Concordium account addresses are 50-char base58.
 const CONCORDIUM_ACCOUNT_RE = /^[1-9A-HJ-NP-Za-km-z]{50}$/
+// CIS-8004 token ids are decimal strings.
+const SELLER_TOKEN_RE = /^\d+$/
 
 // Loads the Concordium rail config. Returns null when the rail is not
-// configured — i.e. no treasury account, an invalid one, a bad price, or a
-// non-testnet network. The facilitator API key is NOT required here: without
-// it the rail simply cannot verify anything (see getConcordiumFeePayer and
-// callFacilitator), which keeps a presented payment on the 402 path instead
-// of failing with a 500. There is deliberately no hardcoded payTo.
+// configured — i.e. no treasury account, an invalid one, a bad seller token,
+// a bad price, or a non-testnet network. The facilitator API key is NOT
+// required here: a keyless facilitator (OpenTab) verifies without one, and
+// a key-gated one that cannot be reached simply keeps the rail off (see
+// getConcordiumFeePayer), which keeps a presented payment on the 402 path
+// instead of failing with a 500. There is deliberately no hardcoded payTo.
 export function getConcordiumConfig(): ConcordiumConfig | null {
   const apiKey = process.env.CONCORDIUM_FACILITATOR_API_KEY || null
   const treasuryAccount = process.env.CONCORDIUM_TREASURY_ACCOUNT
   if (!treasuryAccount) return null
   if (!CONCORDIUM_ACCOUNT_RE.test(treasuryAccount)) return null
+  const sellerToken = process.env.CONCORDIUM_SELLER_TOKEN || '1783'
+  if (!SELLER_TOKEN_RE.test(sellerToken)) return null
   const priceCcd = Number(process.env.CONCORDIUM_RESEARCH_PRICE_CCD || '1')
   if (!Number.isFinite(priceCcd) || priceCcd <= 0) return null
   const network = process.env.CONCORDIUM_NETWORK || CONCORDIUM_TESTNET_CAIP2
@@ -52,6 +69,7 @@ export function getConcordiumConfig(): ConcordiumConfig | null {
     ).replace(/\/?$/, '/'),
     apiKey,
     treasuryAccount,
+    sellerToken,
     priceMicroCcd: String(Math.round(priceCcd * CONCORDIUM_MICROCCD_PER_CCD)),
     network,
   }
@@ -67,14 +85,17 @@ const FEE_PAYER_TTL_MS = 10 * 60 * 1000
 export async function getConcordiumFeePayer(
   config: ConcordiumConfig
 ): Promise<string | null> {
-  // No key, no feePayer: the rail cannot verify anything.
-  if (!config.apiKey) return null
   if (feePayerCache && Date.now() - feePayerCache.fetchedAt < FEE_PAYER_TTL_MS) {
     return feePayerCache.value
   }
   try {
+    // Keyless facilitators (OpenTab) need no auth; key-gated ones (the
+    // Concordium-hosted facilitator) answer 401 without it, which keeps the
+    // rail off — fail-closed either way.
+    const headers: Record<string, string> = {}
+    if (config.apiKey) headers['X-API-KEY'] = config.apiKey
     const res = await fetch(new URL('supported', config.facilitatorUrl), {
-      headers: { 'X-API-KEY': config.apiKey },
+      headers,
       signal: AbortSignal.timeout(10_000),
     })
     if (!res.ok) return null
@@ -98,7 +119,7 @@ export interface ConcordiumRequirement {
   amount: string
   payTo: string
   maxTimeoutSeconds: number
-  extra: { feePayer: string }
+  extra: { feePayer: string; sellerToken: string }
 }
 
 // The canonical requirement, built from our own config. The client's echoed
@@ -114,7 +135,7 @@ export function buildConcordiumRequirement(
     amount: config.priceMicroCcd,
     payTo: config.treasuryAccount,
     maxTimeoutSeconds: 600,
-    extra: { feePayer },
+    extra: { feePayer, sellerToken: config.sellerToken },
   }
 }
 
@@ -133,12 +154,13 @@ async function callFacilitator(
   path: 'verify' | 'settle',
   body: unknown
 ): Promise<any> {
-  if (!config.apiKey) {
-    throw new Error('Concordium facilitator API key is not configured')
-  }
+  // Keyless facilitators (OpenTab) need no auth header; key-gated ones get
+  // X-API-KEY when configured.
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (config.apiKey) headers['X-API-KEY'] = config.apiKey
   const res = await fetch(new URL(path, config.facilitatorUrl), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-API-KEY': config.apiKey },
+    headers,
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(30_000),
   })

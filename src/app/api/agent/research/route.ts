@@ -165,7 +165,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json(
         {
           error: 'Payment verification failed',
-          details: 'Concordium facilitator unavailable (check the facilitator API key)',
+          details: 'Concordium facilitator unavailable',
         },
         { status: 402 }
       )
