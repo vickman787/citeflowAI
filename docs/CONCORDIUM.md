@@ -143,3 +143,72 @@ and `GET /api/agent/research/verify?session=<uuid>`.
   supply its key, (2) apply the anchor-guard migration, (3) push approval.
   Then: run the live anchor test, and add anchoring (+ the Concordium
   payment option, once live-tested) to the Agent Card + re-anchor.
+
+## Hosted MCP + A2A (implemented Dec 5, 2026 — testnet, not yet live-tested)
+
+Other agents can call CiteFlow over the standard protocols instead of
+spawning a local stdio server. Full design:
+`docs/CONCORDIUM-MCP-A2A-DESIGN.md`; the implementation is
+`src/app/api/mcp/route.ts` + `src/app/api/a2a/route.ts` +
+`src/lib/a2a/tasks.ts` + `src/lib/agent/research-client.ts` +
+`src/lib/agent/research-status.ts`, and the `?async=1` branch in all
+three rails of `src/app/api/agent/research/route.ts`.
+
+- MCP: `POST /api/mcp` — Streamable HTTP, stateless
+  (`WebStandardStreamableHTTPServerTransport`, `sessionIdGenerator:
+  undefined`; a fresh server + transport per request, so it runs on
+  Vercel serverless). Tools: `citeflow_research` (ask a question) and
+  `citeflow_research_status` (poll a session). `GET` → 405. A client
+  that sends `Accept: application/json` only gets a plain JSON
+  response; with `text/event-stream` in Accept it gets SSE.
+- A2A: `POST /api/a2a` — JSON-RPC 2.0, A2A v1.0 (v0.3 method names
+  accepted as aliases). Methods: `SendMessage` (`message/send`),
+  `GetTask` (`tasks/get`), `CancelTask` (`tasks/cancel`), `ListTasks`
+  (`tasks/list`). Streaming, push notifications and the extended card
+  return the spec errors (-32004 / -32003 / -32007). Tasks live in
+  `audit_events` (`agent_a2a_task`); a working task resolves against
+  its research session on every read, and a completed answer arrives
+  as a task artifact with its `verifyUrl`.
+- Payment: the agent pays, in two steps, over both transports. First
+  call with no payment returns the x402 challenge (MCP: a structured
+  non-error result with `paymentRequired: true` + `accepts`; A2A: a
+  Task in `TASK_STATE_INPUT_REQUIRED` carrying the challenge). The
+  caller pays with any x402 client from its own wallet, then repeats
+  the call with the payment payload (MCP: the `payment` argument,
+  base64 JSON; A2A: a DataPart `{ x402Payment: "<base64>" }`). A
+  rejected payment keeps the A2A task input-required (retryable) and
+  is an MCP tool error. The hosted server holds no wallet and pays for
+  nobody. Any of the three rails may pay; rail detection is the
+  research route's, unchanged.
+- Async: research never runs inline in a transport call — it outlives
+  a serverless function budget. The research route's `?async=1` mode
+  settles the payment, then runs the research in `after()` and returns
+  202 `{ status: 'working', sessionId, verifyUrl }`. The caller polls
+  (MCP status tool / A2A `GetTask`). A blocking A2A `SendMessage`
+  waits up to ~45s for a terminal state, then returns the working task;
+  `returnImmediately: true` returns at once. A `CancelTask` marks the
+  session `cancelled` and the background completion guard discards its
+  output. Sync mode (no `async` flag) is unchanged.
+- Auth: none in v1 (public, like the research and verify endpoints).
+  No new env vars. `@modelcontextprotocol/sdk@^1.29.0` was already a
+  declared root dependency — no `package.json` change was needed.
+- The Agent Card is NOT changed in this task: it still claims only the
+  x402 research endpoint. The exact card diff (add `supportedInterfaces`
+  with the A2A URL, `mcp` + `a2a` to `services`, `a2a` to the skill's
+  tags) is prepared in `docs/CONCORDIUM-MCP-A2A-DESIGN.md` §5 — apply
+  it only after MCP + A2A are live-tested, then re-anchor (new hash,
+  user signs).
+- Tests: `test-concordium-mcp-a2a-smoke.mjs` — 18 assertions, no
+  payment, no live chain call (MCP initialize/tools/list/challenge/
+  garbage-payment/status-error/405; A2A challenge, v0.3 alias,
+  retryable garbage payment, -32602/-32001/-32004/-32601/-32700, empty
+  ListTasks, 405). First run hit a test-side bug (SSE Accept header)
+  and stalled before the A2A checks; fixed in the test, re-run pending.
+  Regression: x402 smoke 10/10, anchoring smoke 20/20, `npm ci`,
+  `npm run build` 32/32 pages, TypeScript, ESLint — the build checks
+  pass; the smoke + regression runs are pending approval.
+- Still needed from the user: (1) approval to re-run the smoke test +
+  regressions, (2) the facilitator API key (blocks any live paid test
+  over any transport), (3) push approval for the `concordium` branch.
+  Then: live-test MCP + A2A with one real paid call, update the card
+  (§5 diff) + re-anchor, and record the demo.

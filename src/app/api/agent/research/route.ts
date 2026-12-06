@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
 import {
   RESEARCH_PAYMENT_ACCEPTS,
   getGatewayRequirement,
@@ -18,12 +18,40 @@ import { createAdminClient } from '@/utils/supabase/admin'
 import { runResearchAgent } from '@/lib/ai/research-agent'
 import { verifyEip3009Payment, settleEip3009Payment } from '@/lib/x402/eip3009'
 import { NETWORKS } from '@/lib/network'
-import { queueResearchAnchor } from '@/lib/concordium/anchoring'
+import { anchorSessionResult, queueResearchAnchor } from '@/lib/concordium/anchoring'
 
 const GATEWAY_WALLETS = [
   NETWORKS['arc-mainnet'].gatewayWallet.toLowerCase(),
   NETWORKS['arc-testnet'].gatewayWallet.toLowerCase(),
 ]
+
+// Async mode (?async=1): the hosted MCP/A2A transports cannot hold a
+// serverless function open while research runs, so after payment settles
+// the research runs in after() and the route returns 202 working
+// immediately; the caller polls the session row for the completed answer.
+// Sync mode (flag absent) is unchanged: 200 + the completed answer.
+function isAsyncMode(request: NextRequest): boolean {
+  return request.nextUrl.searchParams.get('async') === '1'
+}
+
+// Cancellation guard for background (async-mode) research: before storing
+// a result produced in after(), re-read the session; if an A2A CancelTask
+// marked it 'cancelled', discard the output instead of serving it.
+async function storeResearchResultIfNotCancelled(
+  supabase: any,
+  sessionId: string,
+  status: string,
+  result: any
+): Promise<boolean> {
+  const { data } = await supabase
+    .from('research_sessions')
+    .select('status')
+    .eq('id', sessionId)
+    .single()
+  if (data?.status === 'cancelled') return false
+  await supabase.from('research_sessions').update({ status, result }).eq('id', sessionId)
+  return true
+}
 
 function parseRawPaymentHeader(rawHeader: string | undefined | null): any | null {
   if (!rawHeader) return null
@@ -321,59 +349,6 @@ export async function GET(request: NextRequest) {
         .update({ funding_transaction_id: ccdSettlement.transaction })
         .eq('id', ccdSession.id)
 
-      // Run the research. walletAddress is deliberately undefined: the refund
-      // machinery is USDC/Arc-only, and a Concordium base58 address must never
-      // enter it. So no automatic refund runs for a Concordium-paid session;
-      // the refund case is handled below with CCD-accurate wording and a
-      // manual-reconciliation flag. The working network stays 'arc-testnet':
-      // the corpus and creator payouts live there — the Concordium rail is
-      // the payment rail only in v1, and the 1 CCD is treasury revenue.
-      const ccdResult = await runResearchAgent(
-        ccdSession.id,
-        ccdQuery,
-        ccdBudget,
-        undefined,
-        undefined,
-        undefined,
-        'arc-testnet'
-      )
-
-      const ccdRefunded =
-        (ccdResult as any).refunded === true ||
-        ((ccdResult.citationsUsed?.length ?? 0) === 0 &&
-          (ccdResult.purchasedSources?.length ?? 0) === 0)
-
-      // The stock research-agent text promises a queued USDC refund, which is
-      // wrong for a CCD payment. Rewrite it when a refund was claimed.
-      let ccdAnswer = ccdResult.answer
-      if (ccdRefunded) {
-        ccdAnswer =
-          'No verified source could ground an answer for this question, so no answer was produced. ' +
-          'Your 1 CCD payment is held by the CiteFlow treasury and a CCD refund is pending manual reconciliation — ' +
-          'it has not been refunded automatically. ' +
-          `Payment transaction: ${ccdSettlement.transaction}.`
-      }
-
-      const ccdFinalStatus = ccdRefunded ? 'refund_pending' : 'completed'
-
-      await supabase
-        .from('research_sessions')
-        .update({
-          status: ccdFinalStatus,
-          result: {
-            ...ccdResult,
-            answer: ccdAnswer,
-            concordium: {
-              payer: ccdPayer,
-              transaction: ccdSettlement.transaction,
-              amountMicroCcd: ccdRequirement.amount,
-              asset: 'CCD',
-              refundPending: ccdRefunded,
-            },
-          },
-        })
-        .eq('id', ccdSession.id)
-
       const ccdPaymentResponseData = {
         success: true,
         transaction: ccdSettlement.transaction,
@@ -385,6 +360,99 @@ export async function GET(request: NextRequest) {
       const ccdPaymentResponseBase64 = Buffer.from(
         JSON.stringify(ccdPaymentResponseData)
       ).toString('base64')
+
+      // Run the research. walletAddress is deliberately undefined: the refund
+      // machinery is USDC/Arc-only, and a Concordium base58 address must never
+      // enter it. So no automatic refund runs for a Concordium-paid session;
+      // the refund case is handled below with CCD-accurate wording and a
+      // manual-reconciliation flag. The working network stays 'arc-testnet':
+      // the corpus and creator payouts live there — the Concordium rail is
+      // the payment rail only in v1, and the 1 CCD is treasury revenue.
+      const ccdFinishResearch = async () => {
+        const ccdResult = await runResearchAgent(
+          ccdSession.id,
+          ccdQuery,
+          ccdBudget,
+          undefined,
+          undefined,
+          undefined,
+          'arc-testnet'
+        )
+
+        const ccdRefunded =
+          (ccdResult as any).refunded === true ||
+          ((ccdResult.citationsUsed?.length ?? 0) === 0 &&
+            (ccdResult.purchasedSources?.length ?? 0) === 0)
+
+        // The stock research-agent text promises a queued USDC refund, which is
+        // wrong for a CCD payment. Rewrite it when a refund was claimed.
+        let ccdAnswer = ccdResult.answer
+        if (ccdRefunded) {
+          ccdAnswer =
+            'No verified source could ground an answer for this question, so no answer was produced. ' +
+            'Your 1 CCD payment is held by the CiteFlow treasury and a CCD refund is pending manual reconciliation — ' +
+            'it has not been refunded automatically. ' +
+            `Payment transaction: ${ccdSettlement.transaction}.`
+        }
+
+        const ccdFinalStatus = ccdRefunded ? 'refund_pending' : 'completed'
+        const ccdStoredResult = {
+          ...ccdResult,
+          answer: ccdAnswer,
+          concordium: {
+            payer: ccdPayer,
+            transaction: ccdSettlement.transaction,
+            amountMicroCcd: ccdRequirement.amount,
+            asset: 'CCD',
+            refundPending: ccdRefunded,
+          },
+        }
+        const ccdStored = await storeResearchResultIfNotCancelled(
+          supabase,
+          ccdSession.id,
+          ccdFinalStatus,
+          ccdStoredResult
+        )
+        return { ccdResult, ccdAnswer, ccdFinalStatus, ccdStored }
+      }
+
+      // Async mode (hosted MCP/A2A): research runs after the response and
+      // the caller polls the session. The anchor runs directly here, not
+      // via queueResearchAnchor — after() inside after() is unreliable.
+      if (isAsyncMode(request)) {
+        after(async () => {
+          try {
+            const finished = await ccdFinishResearch()
+            if (finished.ccdStored) {
+              await anchorSessionResult(ccdSession.id)
+            }
+          } catch (ccdAsyncErr: any) {
+            console.error('Async Concordium research failed:', ccdAsyncErr)
+            try {
+              await supabase.from('research_sessions').update({ status: 'failed' }).eq('id', ccdSession.id)
+            } catch {}
+          }
+        })
+        return NextResponse.json(
+          {
+            status: 'working',
+            sessionId: ccdSession.id,
+            transaction: ccdSettlement.transaction,
+            explorer: `https://testnet.ccdexplorer.io/transaction/${ccdSettlement.transaction}`,
+            verifyUrl: `/api/agent/research/verify?session=${ccdSession.id}`,
+            message: 'Research started. Poll the session for the completed answer.',
+          },
+          {
+            status: 202,
+            headers: {
+              'PAYMENT-RESPONSE': ccdPaymentResponseBase64,
+              'X-PAYMENT-RESPONSE': ccdPaymentResponseBase64,
+            },
+          }
+        )
+      }
+
+      const { ccdResult, ccdAnswer, ccdFinalStatus } = await ccdFinishResearch()
 
       // Anchor the stored result on Concordium after the response is sent.
       // Never delays or blocks the answer; failures are recorded visibly.
@@ -547,23 +615,6 @@ export async function GET(request: NextRequest) {
         )
       }
 
-      const agentResult = await runResearchAgent(
-        session.id,
-        query,
-        budget,
-        payerAddress,
-        undefined,
-        undefined,
-        activeNetwork
-      )
-
-      const finalStatus = (agentResult as any).refunded ? 'refund_pending' : 'completed'
-
-      await supabase
-        .from('research_sessions')
-        .update({ status: finalStatus, result: agentResult })
-        .eq('id', session.id)
-
       const paymentResponseData = {
         success: settlement.success,
         transaction: settlement.txHash || 'settled',
@@ -572,6 +623,64 @@ export async function GET(request: NextRequest) {
         payer: payerAddress,
       }
       const paymentResponseBase64 = Buffer.from(JSON.stringify(paymentResponseData)).toString('base64')
+
+      const finishResearch = async () => {
+        const agentResult = await runResearchAgent(
+          session.id,
+          query,
+          budget,
+          payerAddress,
+          undefined,
+          undefined,
+          activeNetwork
+        )
+
+        const finalStatus = (agentResult as any).refunded ? 'refund_pending' : 'completed'
+        const stored = await storeResearchResultIfNotCancelled(
+          supabase,
+          session.id,
+          finalStatus,
+          agentResult
+        )
+        return { agentResult, finalStatus, stored }
+      }
+
+      // Async mode (hosted MCP/A2A): research runs after the response and
+      // the caller polls the session. The anchor runs directly here, not
+      // via queueResearchAnchor — after() inside after() is unreliable.
+      if (isAsyncMode(request)) {
+        after(async () => {
+          try {
+            const finished = await finishResearch()
+            if (finished.stored) {
+              await anchorSessionResult(session.id)
+            }
+          } catch (asyncErr: any) {
+            console.error('Async research failed:', asyncErr)
+            try {
+              await supabase.from('research_sessions').update({ status: 'failed' }).eq('id', session.id)
+            } catch {}
+          }
+        })
+        return NextResponse.json(
+          {
+            status: 'working',
+            sessionId: session.id,
+            transaction: settlement.txHash,
+            verifyUrl: `/api/agent/research/verify?session=${session.id}`,
+            message: 'Research started. Poll the session for the completed answer.',
+          },
+          {
+            status: 202,
+            headers: {
+              'PAYMENT-RESPONSE': paymentResponseBase64,
+              'X-PAYMENT-RESPONSE': paymentResponseBase64,
+            },
+          }
+        )
+      }
+
+      const { agentResult, finalStatus } = await finishResearch()
 
       // Anchor the stored result on Concordium after the response is sent.
       queueResearchAnchor(session.id)
@@ -789,23 +898,6 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const agentResult = await runResearchAgent(
-      session.id,
-      gwQuery,
-      gwBudget,
-      gwRefundAddress,
-      undefined,
-      undefined,
-      gwActiveNetwork
-    )
-
-    const finalStatus = (agentResult as any).refunded ? 'refund_pending' : 'completed'
-
-    await supabase
-      .from('research_sessions')
-      .update({ status: finalStatus, result: agentResult })
-      .eq('id', session.id)
-
     const paymentResponseData = {
       success: true,
       transaction: gwSettlement.transaction,
@@ -815,6 +907,64 @@ export async function GET(request: NextRequest) {
       refundAddress: gwRefundAddress,
     }
     const paymentResponseBase64 = Buffer.from(JSON.stringify(paymentResponseData)).toString('base64')
+
+    const gwFinishResearch = async () => {
+      const agentResult = await runResearchAgent(
+        session.id,
+        gwQuery,
+        gwBudget,
+        gwRefundAddress,
+        undefined,
+        undefined,
+        gwActiveNetwork
+      )
+
+      const finalStatus = (agentResult as any).refunded ? 'refund_pending' : 'completed'
+      const stored = await storeResearchResultIfNotCancelled(
+        supabase,
+        session.id,
+        finalStatus,
+        agentResult
+      )
+      return { agentResult, finalStatus, stored }
+    }
+
+    // Async mode (hosted MCP/A2A): research runs after the response and
+    // the caller polls the session. The anchor runs directly here, not
+    // via queueResearchAnchor — after() inside after() is unreliable.
+    if (isAsyncMode(request)) {
+      after(async () => {
+        try {
+          const finished = await gwFinishResearch()
+          if (finished.stored) {
+            await anchorSessionResult(session.id)
+          }
+        } catch (gwAsyncErr: any) {
+          console.error('Async Gateway research failed:', gwAsyncErr)
+          try {
+            await supabase.from('research_sessions').update({ status: 'failed' }).eq('id', session.id)
+          } catch {}
+        }
+      })
+      return NextResponse.json(
+        {
+          status: 'working',
+          sessionId: session.id,
+          transaction: gwSettlement.transaction,
+          verifyUrl: `/api/agent/research/verify?session=${session.id}`,
+          message: 'Research started. Poll the session for the completed answer.',
+        },
+        {
+          status: 202,
+          headers: {
+            'PAYMENT-RESPONSE': paymentResponseBase64,
+            'X-PAYMENT-RESPONSE': paymentResponseBase64,
+          },
+        }
+      )
+    }
+
+    const { agentResult, finalStatus } = await gwFinishResearch()
 
     // Anchor the stored result on Concordium after the response is sent.
     queueResearchAnchor(session.id)
