@@ -104,12 +104,20 @@ if (paidRes.status !== 200) {
   process.exit(1);
 }
 const result = JSON.parse(paidBody);
-console.log(`Research OK. sessionId: ${result.sessionId}`);
-console.log(`verifyUrl: ${ENDPOINT}${result.verifyUrl || `/api/agent/research/verify?session=${result.sessionId}`}`);
+const verifyPath = result.verifyUrl || '';
+// The session id lives in the verifyUrl; the response does not always carry
+// a top-level sessionId, so parse it out of the URL instead of trusting the field.
+const sessionId = result.sessionId || new URL(verifyPath, ENDPOINT).searchParams.get('session');
+if (!sessionId) {
+  console.error('FAIL: no session id in research response:', paidBody.slice(0, 300));
+  process.exit(1);
+}
+console.log(`Research OK. sessionId: ${sessionId}`);
+console.log(`verifyUrl: ${ENDPOINT}${verifyPath}`);
 if (typeof result.answer === 'string') console.log(`Answer (first 300 chars): ${result.answer.slice(0, 300)}`);
 
 // 4. Poll the verify endpoint until the anchor lands (up to ~3 minutes).
-const verifyUrl = `${ENDPOINT}/api/agent/research/verify?session=${result.sessionId}`;
+const verifyUrl = `${ENDPOINT}/api/agent/research/verify?session=${sessionId}`;
 for (let attempt = 1; attempt <= 18; attempt++) {
   const vRes = await fetch(verifyUrl);
   const v = await vRes.json().catch(() => ({}));
