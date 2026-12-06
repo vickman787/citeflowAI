@@ -32,31 +32,55 @@ changed, not replaced, and must keep working exactly as they do today.
   entrant (see 1.3). The package is added to `package.json` for the test client
   and the canonical constants only.
 
-### 1.2 The facilitator (public, key-gated)
+### 1.2 The facilitator (current: OpenTab, keyless)
 
-- **URL: `https://x402-facilitator.testnet.concordium.com/`** — live, verified 2026-12-05
-  (returns HTTP 401 `{"success":false,"error":"Unauthorized"}` with no key and with
-  a dummy key).
-- The public `x402.org/facilitator` does **not** support Concordium: its `/supported`
-  (checked 2026-12-05) lists eip155:84532, Solana, Algorand, Aptos, Stellar, Hedera,
-  XRPL — no `ccd:` network. Do not use it for this rail.
-- Auth: `X-API-KEY` header on every call (`/supported`, `/verify`, `/settle`).
-- Endpoints (x402 v2):
+- **URL: `https://pay.useopentab.com/`** — community facilitator run by fellow
+  Trusted Agents entrant OoJae (OpenTab), live, verified 2026-12-06: `GET
+  /supported` returns HTTP 200, x402Version 2, scheme `exact`, network
+  `ccd:4221332d34e1694168c2a0c0b3fd0f27`, `extra.feePayer` + `extra.sponsor`
+  `3DG5CPMm8SX6yFymJBs8C37ijkenDa3irdVF47pcUZ87KEkXrE`, extensions
+  `["payment-identifier"]`. **No API key, no signup.**
+- Auth: none. `/supported`, `/verify`, `/settle` take plain JSON POSTs.
+- Endpoints (x402 v2, same shape as the hosted facilitator):
   - `GET /supported` → `{ kinds: [{ x402Version: 2, scheme: 'exact',
     network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
-    extra: { feePayer: '<facilitator sponsor account>' } }, ...] }`
+    extra: { feePayer: '<sponsor>', sponsor: '<sponsor>', relay: '<relay>',
+    bureau: { index: '13064', subindex: '0' } } }], extensions:
+    ['payment-identifier'], signers: { 'ccd:*': ['<sponsor>'] } }`
   - `POST /verify` body `{ x402Version: 2, paymentPayload, paymentRequirements }`
     → `{ isValid, payer?, invalidReason? }`
   - `POST /settle` same body → `{ success, transaction?, payer?, errorReason? }`
-- **API key: there is no public self-service signup found.** The fellow entrant's
-  `.env.example` says "Testnet x402 facilitator (from Concordium, Piotr)" — i.e. a
-  key issued by a person at Concordium. **The user must obtain a key** (ask in the
-  Encode Club / Concordium hackathon channel or via Concordium DevRel). Without it,
-  no live Concordium payment can settle. This is the #1 blocker for a live test.
-- Alternative if no key is issued: self-host a facilitator with
-  `@x402/concordium/exact/facilitator` + your own sponsor account funded with CCD
-  for gas. Bigger lift, out of scope for this task; the hosted facilitator is the
-  intended path.
+- **OpenTab policy checks (before the official x402 rules)** — from
+  `OoJae/opentab` `services/facilitator/API.md`:
+  - `payTo` MUST equal the `agentWallet` of `extra.sellerToken` on CIS-8004.
+    Our requirement sets `extra.sellerToken: '1783'` (CiteFlow's registered
+    agent id; owner + agentWallet is the user's testnet account
+    `318D53C2…`, which is also the treasury account).
+  - `extensions['payment-identifier'].info.id` is required, 16–128 chars of
+    `[A-Za-z0-9_-]`. The installed `@x402/concordium` 2.19.0 client does NOT
+    emit extensions, so the live test client attaches it by hand.
+  - Minimum CCD amount 0.05 — our 1 CCD price is fine.
+  - The facilitator can only settle the signed transfer to the `payTo` in the
+    requirement; it cannot redirect funds. Worst case is refusal/downtime.
+- Caveats: single replica, per-account owner budgets, a global cap, and rate
+  limits (120 req/min per client). Fine for a testnet demo; not a mainnet
+  dependency. If it is down or a budget is hit, the rail fails closed (402).
+- **Fallback: the Concordium-hosted facilitator**,
+  `https://x402-facilitator.testnet.concordium.com/` — live, verified 2026-12-05
+  (returns HTTP 401 `{"success":false,"error":"Unauthorized"}` with no key and
+  with a dummy key). Auth: `X-API-KEY` on every call. **There is no public
+  self-service signup** — a key is issued by a person at Concordium (the
+  fellow entrant's `.env.example` says "Testnet x402 facilitator (from
+  Concordium, Piotr)"). Switch back by setting `CONCORDIUM_FACILITATOR_URL`
+  to that URL (or unsetting it — it is the code default) and setting
+  `CONCORDIUM_FACILITATOR_API_KEY`. The server sends the key header only when
+  a key is configured, so the same code serves both facilitators.
+- The public `x402.org/facilitator` does **not** support Concordium: its
+  `/supported` (checked 2026-12-05) lists eip155:84532, Solana, Algorand,
+  Aptos, Stellar, Hedera, XRPL — no `ccd:` network. Do not use it for this rail.
+- Alternative if neither facilitator works: self-host a facilitator with
+  `@x402/concordium/exact/facilitator` + your own sponsor account funded with
+  CCD for gas. Bigger lift, out of scope for this task.
 
 ### 1.3 Reference implementation (same hackathon, live)
 
@@ -175,14 +199,16 @@ changed, not replaced, and must keep working exactly as they do today.
 ### 3.6 Fail-closed rules
 
 - The rail is *configured* when `CONCORDIUM_TREASURY_ACCOUNT` is set and valid
-  (plus a sane price and the testnet network). The facilitator API key is
-  deliberately not part of "configured": without it the rail cannot verify
-  anything, so a *presented* payment gets a 402 ("facilitator unavailable")
-  instead of a misleading 500.
+  (plus a valid `CONCORDIUM_SELLER_TOKEN`, a sane price and the testnet
+  network). The facilitator API key is deliberately not part of "configured":
+  a keyless facilitator (OpenTab) verifies without one, and a key-gated one
+  that cannot be reached simply keeps the rail off — so a *presented* payment
+  gets a 402 ("facilitator unavailable") instead of a misleading 500.
 - The rail is *advertised* only when it is configured AND the facilitator's
-  `/supported` call succeeds (valid key, reachable, right shape) — otherwise
-  the Concordium requirement is omitted from the 402 and no payment can be
-  verified. The endpoint never advertises a rail that cannot settle.
+  `/supported` call succeeds (reachable, right shape — a key-gated facilitator
+  without a valid key answers 401 here) — otherwise the Concordium requirement
+  is omitted from the 402 and no payment can be verified. The endpoint never
+  advertises a rail that cannot settle.
 - `feePayer` is fetched from `/supported` at runtime and cached (module-level,
   10-minute TTL, same pattern as `getX402Server`'s cached init). It is never
   hardcoded: the sponsor account belongs to the facilitator and can change.
@@ -192,9 +218,10 @@ changed, not replaced, and must keep working exactly as they do today.
 
 | Variable | Required | Default | Notes |
 |---|---|---|---|
-| `CONCORDIUM_FACILITATOR_URL` | no | `https://x402-facilitator.testnet.concordium.com/` | Public, verified live 2026-12-05. |
-| `CONCORDIUM_FACILITATOR_API_KEY` | **yes** | — (none) | **BLOCKER: user must obtain from Concordium.** No public signup found. |
-| `CONCORDIUM_TREASURY_ACCOUNT` | **yes** | — (none) | **User to confirm.** Candidate: his testnet account `318D53C2iF9ycmzK3QuTBZUjPw8hBLMYdRwAhBQXjiqipPGJV7`. Never a hardcoded fallback. |
+| `CONCORDIUM_FACILITATOR_URL` | no | `https://x402-facilitator.testnet.concordium.com/` | Code default is the Concordium-hosted facilitator. **Set to `https://pay.useopentab.com/` for the current (keyless) facilitator.** |
+| `CONCORDIUM_FACILITATOR_API_KEY` | no | — (none) | Only for the Concordium-hosted facilitator. Not needed for OpenTab; sent as `X-API-KEY` only when set. No public signup exists — a key is issued by Concordium. |
+| `CONCORDIUM_TREASURY_ACCOUNT` | **yes** | — (none) | **User to confirm.** Candidate: his testnet account `318D53C2iF9ycmzK3QuTBZUjPw8hBLMYdRwAhBQXjiqipPGJV7`. Must be the agentWallet of the seller token (OpenTab enforces this). Never a hardcoded fallback. |
+| `CONCORDIUM_SELLER_TOKEN` | no | `1783` | CiteFlow's CIS-8004 agent token id. Digits only; any other value makes the rail unconfigured. |
 | `CONCORDIUM_RESEARCH_PRICE_CCD` | no | `1` | Flat CCD price per call. |
 | `CONCORDIUM_NETWORK` | no | `ccd:4221332d34e1694168c2a0c0b3fd0f27` | Testnet only. Mainnet is out of scope. |
 
@@ -225,19 +252,26 @@ code, or in any test file. The test client reads the payer key from env only.
 
 ## 6. Testing (no live payment in this task)
 
-Smoke test asserts, without Supabase, without a facilitator key, without funds:
+Smoke test asserts, without Supabase, without funds:
 1. No-payment GET → 402; `accepts` contains the 4 Arc entries and **no**
-   Concordium entry (fail-closed advertising without a key).
+   Concordium entry (fail-closed advertising: the default Concordium-hosted
+   facilitator 401s without a key).
 2. `CONCORDIUM_TREASURY_ACCOUNT` unset → same as (1).
 3. Garbage `PAYMENT-SIGNATURE` → 402, no crash.
 4. Well-formed Concordium-shaped payload → route detects the `ccd:` rail,
-   calls the real facilitator, gets 401 (no key), returns 402 with a clear
-   facilitator error (proves URL + auth wiring).
-5. `npm ci`, `npm run build`, TypeScript pass with exact counts reported.
-The positive path (402 advertises the Concordium requirement; a real 1 CCD
-payment settles and research runs) can only be verified once the user supplies
-`CONCORDIUM_FACILITATOR_API_KEY` (+ confirms the treasury account) and a funded
-testnet payer account exists. That live test is a separate, user-gated step.
+   the facilitator is unreachable without a key, returns 402 with a clear
+   facilitator error (proves URL + wiring).
+5. Facilitator pointed at OpenTab (keyless) → 402 **does** list a Concordium
+   entry whose `extra` has `sellerToken '1783'` and `feePayer` equal to
+   OpenTab's sponsor from its live `/supported`; `payTo` is the treasury
+   account and `amount` is `1000000`. Same boot, garbage Concordium-shaped
+   payload → 402 (not 500).
+6. `npm ci`, `npm run build`, TypeScript pass with exact counts reported.
+The positive path (a real 1 CCD payment settles and research runs) can only
+be verified once the user confirms the treasury account, sets
+`CONCORDIUM_FACILITATOR_URL=https://pay.useopentab.com/` in Vercel, and a
+funded testnet payer account exists. That live test is a separate, user-gated
+step (`test-concordium-x402-live.mjs`).
 
 **Correction (verified 2026-12-05 during implementation): the public testnet
 node DOES speak native gRPC.** `ConcordiumGRPCNodeClient` from
@@ -272,10 +306,40 @@ once the facilitator key exists.
   `test-concordium-x402-live.mjs`. Nothing pushed; change set lives in the
   scratch copy only.
 
+### 8.1 OpenTab facilitator switch (2026-12-06, verified in scratch copy)
+
+- OoJae (fellow Trusted Agents entrant) offered his keyless facilitator,
+  `https://pay.useopentab.com/`, in the hackathon Discord; the user approved
+  wiring it up. Its `/supported` was verified live (200, exact, testnet,
+  sponsor pays gas, `payment-identifier` extension).
+- `src/lib/x402/concordium.ts`: the no-key gates in `getConcordiumFeePayer`
+  and `callFacilitator` dropped (the `X-API-KEY` header is sent only when a
+  key is configured); `extra.sellerToken` added to the requirement, from env
+  `CONCORDIUM_SELLER_TOKEN` (default `'1783'`, digits-only or the rail is
+  unconfigured). The facilitator URL was already env-driven, so switching
+  facilitators needs no code change beyond this.
+- `test-concordium-x402-live.mjs`: no longer requires
+  `CONCORDIUM_FACILITATOR_API_KEY` (warns only when the configured facilitator
+  is Concordium-hosted and no key is set); asserts the served requirement's
+  `extra.sellerToken`; attaches the payment-identifier extension by hand
+  (`pay_` + 32 hex chars) because `@x402/concordium` 2.19.0
+  `createPaymentPayload` has no extension support (verified in the installed
+  package source).
+- `test-concordium-x402-smoke.mjs`: **19 passed, 0 failed** (three server
+  boots — the original 10 assertions unchanged, plus Boot 3: OpenTab keyless
+  advertises a ccd: entry with sellerToken `1783` and feePayer matching
+  OpenTab's live `/supported` sponsor, and a garbage Concordium payload gets
+  a 402, not a 500). No payment made. Verification counts for this change
+  set: `npm ci` exit 0, `tsc --noEmit` exit 0, eslint exit 0 on both changed
+  TS files, `npm run build` exit 0 (32/32 pages), anchoring smoke 20/20,
+  MCP+A2A smoke 18/18, live script refuses without env (exit 2).
+
 ## 7. Open items / follow-ups (not in v1)
 
-- Facilitator API key — user to obtain from Concordium. Blocks any live test.
-- Treasury account confirmation — user to confirm (candidate: his testnet account).
+- Treasury account confirmation + `CONCORDIUM_FACILITATOR_URL` set to OpenTab
+  in Vercel (Production + Preview) — user to do after the push. Blocks the
+  live test. (The Concordium facilitator key is no longer a blocker: OpenTab
+  needs no key.)
 - Automatic CCD refunds (unspent / no-source / audit-rejected) — manual in v1.
 - On-chain re-check after a `finalization_failed` settle (gRPC-web via
   `@concordium/web-sdk`, as the fellow entrant does) — follow-up.
