@@ -161,5 +161,6 @@ if (paidRes.status !== 200) {
 }
 console.log(`Transaction: ${paidBody?.transaction}`);
 console.log(`Explorer: https://testnet.ccdexplorer.io/transaction/${paidBody?.transaction}`);
+console.log(`Verify URL: ${paidBody?.verifyUrl || '(none in response)'}`);
 console.log(`Answer (first 300 chars): ${(paidBody?.answer || '').slice(0, 300)}`);
 console.log('LIVE TEST PASSED: 1 CCD settled on Concordium testnet and research ran.');
