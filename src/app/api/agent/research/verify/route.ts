@@ -15,7 +15,7 @@ import {
   getAnchorGrpcEndpoint,
   verifyAnchorOnChain,
 } from '@/lib/concordium/anchoring';
-import { checkOwnershipForCitations } from '@/lib/registration/ownership';
+import { checkOwnershipForCitations, OWNERSHIP_REASONS, type OwnershipStatus } from '@/lib/registration/ownership';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -76,10 +76,18 @@ export async function GET(request: NextRequest) {
 
   // Current ownership status, re-read live at check time — not from the
   // anchored snapshot. A record anchored before a revocation would otherwise
-  // still read all-pass. true = every cited source still live, false = at
-  // least one revoked, null = the check itself was undeterminable. Never
-  // fails the verification response: an error here reports null.
+  // still read all-pass. The explicit tri-state is reported top-level as
+  // ownership_status ('current' | 'revoked' | 'unknown') with
+  // ownership_reason; checks.ownership_status_current keeps the same
+  // information as a boolean-or-null for backward compatibility (true =
+  // current, false = revoked, null = unknown). Revoked and unknown both
+  // fail closed for payment, but they are different states: revoked means
+  // the proof is gone, unknown means the proof could not be read at check
+  // time. Never fails the verification response: an error here reports
+  // unknown.
   let ownershipStatusCurrent: boolean | null = null;
+  let ownershipStatus: OwnershipStatus = 'unknown';
+  let ownershipReason = OWNERSHIP_REASONS.unknown;
   let ownershipCheckedAt = new Date().toISOString();
   try {
     const ownership = await checkOwnershipForCitations(
@@ -87,6 +95,8 @@ export async function GET(request: NextRequest) {
       record.network
     );
     ownershipStatusCurrent = ownership.current;
+    ownershipStatus = ownership.status;
+    ownershipReason = ownership.reason;
     ownershipCheckedAt = ownership.checkedAt;
   } catch {
     ownershipStatusCurrent = null;
@@ -115,6 +125,8 @@ export async function GET(request: NextRequest) {
         recordHash,
         record,
         checks: { session_found: true, record_built: true, anchor_recorded: false, tx_finalized: false, data_matches: false, ownership_status_current: ownershipStatusCurrent },
+        ownership_status: ownershipStatus,
+        ownership_reason: ownershipReason,
         ownershipCheckedAt,
         verifyUrl: `/api/agent/research/verify?session=${sessionId}`,
       },
@@ -137,6 +149,8 @@ export async function GET(request: NextRequest) {
         explorerUrl: `${ANCHOR_EXPLORER_BASE}${anchorTx}`,
         record,
         checks: { session_found: true, record_built: true, anchor_recorded: true, tx_finalized: false, data_matches: false, ownership_status_current: ownershipStatusCurrent },
+        ownership_status: ownershipStatus,
+        ownership_reason: ownershipReason,
         ownershipCheckedAt,
         error: (e as Error)?.message || String(e),
         verifyUrl: `/api/agent/research/verify?session=${sessionId}`,
@@ -167,6 +181,8 @@ export async function GET(request: NextRequest) {
         data_matches: chain.matches,
         ownership_status_current: ownershipStatusCurrent,
       },
+      ownership_status: ownershipStatus,
+      ownership_reason: ownershipReason,
       ownershipCheckedAt,
       verifyUrl: `/api/agent/research/verify?session=${sessionId}`,
     },

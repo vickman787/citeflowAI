@@ -195,6 +195,22 @@ and check. The 64-hex hash is the fingerprint.
      tx_finalized, data_matches) in the style of the badge check.
    - If the node cannot be reached → 200 with `status:
      'verification_unavailable'` and the reason (fail-visible, not a crash).
+   - Ownership is re-read live at check time, not from the anchored
+     snapshot, and reported explicitly: top-level `ownership_status`
+     (`'current'` | `'revoked'` | `'unknown'`) and `ownership_reason`,
+     plus `ownershipCheckedAt`. `checks.ownership_status_current` is kept
+     as a boolean-or-null for backward compatibility (true = current,
+     false = revoked, null = unknown). Revoked and unknown both fail
+     closed for payment, but they are different states: revoked means the
+     ownership proof is gone (the source stops being paid until it
+     re-registers); unknown means the proof could not be read at check
+     time (the payout is held for retry and the source is not marked
+     revoked).
+   - Freshness: the verify endpoint re-reads ownership on every call, so
+     a response you just fetched is fresh. Consumers reading a *cached*
+     response should treat it as stale if `ownershipCheckedAt` is more
+     than 5 minutes old and re-fetch. The payout path always re-checks
+     live at payout time and never trusts a cached check.
 4. The research response on every rail gains a `verifyUrl` field
    (`/api/agent/research/verify?session=<id>`) so any caller can check the
    anchor without knowing the internals.
