@@ -89,9 +89,22 @@ CIRCLE_WALLET_ID_MAINNET=your_mainnet_treasury_wallet_id
 AGENT_TREASURY_ADDRESS_MAINNET=your_mainnet_treasury_address
 RAW_ENTITY_SECRET_MAINNET=your_mainnet_entity_secret
 CRON_SECRET=a_long_random_secret_for_the_disbursement_scheduler
+
+# Concordium (Trusted Agents — testnet)
+CONCORDIUM_NETWORK=ccd:4221332d34e1694168c2a0c0b3fd0f27
+CONCORDIUM_GRPC_URL=grpc.testnet.concordium.com:20000
+CONCORDIUM_FACILITATOR_URL=https://pay.useopentab.com/
+# Optional: only for the Concordium-hosted facilitator; not needed for keyless OpenTab
+CONCORDIUM_FACILITATOR_API_KEY=
+CONCORDIUM_TREASURY_ACCOUNT=your_concordium_treasury_account
+CONCORDIUM_SELLER_TOKEN=1783
+CONCORDIUM_RESEARCH_PRICE_CCD=1
+CONCORDIUM_ANCHOR_ENABLED=true
+CONCORDIUM_ANCHOR_ACCOUNT=your_concordium_anchor_account
+CONCORDIUM_ANCHOR_PRIVATE_KEY=your_concordium_anchor_private_key
 ```
 
-`CRON_SECRET` is required: `/api/treasury/disburse` fails closed without it. Configure a second AI provider if you want fallback when OpenAI is unavailable.
+`CRON_SECRET` is required: `/api/treasury/disburse` fails closed without it. Configure a second AI provider if you want fallback when OpenAI is unavailable. Concordium vars are all testnet: the facilitator URL defaults to the Concordium-hosted facilitator, set it to the OpenTab URL for keyless payments; anchoring is on by default and needs CONCORDIUM_ANCHOR_ACCOUNT and CONCORDIUM_ANCHOR_PRIVATE_KEY.
 
 ### Mainnet safety rollout
 
