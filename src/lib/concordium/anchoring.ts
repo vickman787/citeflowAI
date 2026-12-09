@@ -282,7 +282,7 @@ async function loadSessionRecord(sessionId: string): Promise<LoadedSessionRecord
     })(),
     supabase
       .from('pending_refunds')
-      .select('status, paid_transaction_id')
+      .select('status, paid_transaction_id, transaction_hash, updated_at')
       .eq('session_id', sessionId)
       .order('created_at', { ascending: false })
       .limit(1),
@@ -292,9 +292,14 @@ async function loadSessionRecord(sessionId: string): Promise<LoadedSessionRecord
   // grounding-audit-rejected path, so a normal paid refund would otherwise
   // read refunded:false on the verify page even though the money is back
   // on chain. The refunds table is authoritative; reflect it here before
-  // building the record.
+  // building the record. The on-chain refund hash and the time the refund
+  // was confirmed paid go in as evidence too, so a third party can confirm
+  // the refund on chain from the verify endpoint alone. Both are omitted
+  // when there is no paid refund, so records without a refund hash exactly
+  // as before.
   const result = session.result as BuildRecordInput['result'];
-  if ((refunds || []).some((r) => r.status === 'paid')) {
+  const paidRefund = (refunds || []).find((r) => r.status === 'paid');
+  if (paidRefund) {
     result.refunded = true;
   }
   const input: BuildRecordInput = {
@@ -302,6 +307,12 @@ async function loadSessionRecord(sessionId: string): Promise<LoadedSessionRecord
     result,
     decisions: (decisions || []) as BuildRecordInput['decisions'],
     sources: (sources || []) as BuildRecordInput['sources'],
+    ...(paidRefund?.transaction_hash
+      ? { refundTxHash: paidRefund.transaction_hash as string }
+      : {}),
+    ...(paidRefund?.updated_at
+      ? { settlementCheckedAt: paidRefund.updated_at as string }
+      : {}),
   };
   const record = buildCanonicalRecord(input);
   return { session: input.session, result: input.result, record, recordHash: hashCanonicalRecord(record) };

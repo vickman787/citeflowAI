@@ -119,9 +119,18 @@ text beyond the query). Fields:
   "answerSha256": "<hex SHA-256 of the exact answer text that was served>",
   "status": "completed" | "refund_pending",
   "refunded": false,
-  "refundReason": null | "grounding_audit_rejected" | ...
+  "refundReason": null | "grounding_audit_rejected" | ...,
+  "refundTxHash": "<on-chain refund tx hash, only when a refund was confirmed paid>",
+  "settlementCheckedAt": "<ISO timestamp when the refund was confirmed paid, only when a refund was confirmed paid>"
 }
 ```
+
+`refundTxHash` and `settlementCheckedAt` are optional and omitted
+entirely when no refund was confirmed paid, so records without a refund
+hash exactly as before — including records already anchored on chain.
+`settlementCheckedAt` is read from the stored refund row (the time
+`reconcileRefund` marked it paid), never generated at build time, so the
+record stays deterministic and re-verifiable.
 
 Deliberately NOT on chain and NOT in the hash input: the full answer text
 (only its hash — privacy + size), source chunk content, LLM reasoning.

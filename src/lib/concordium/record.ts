@@ -43,6 +43,11 @@ export interface CanonicalRecord {
   status: string;
   refunded: boolean;
   refundReason: string | null;
+  // Refund evidence, present only when a refund was confirmed paid.
+  // Omitted entirely otherwise, so records without a refund hash exactly
+  // as before (including already-anchored ones).
+  refundTxHash?: string;
+  settlementCheckedAt?: string;
 }
 
 // JSON with recursively sorted keys, so the same record always serializes to
@@ -118,6 +123,10 @@ export interface BuildRecordInput {
   result: StoredResult;
   decisions: DecisionRow[];
   sources: SourceRow[];
+  // Refund evidence from the authoritative pending_refunds row, when a
+  // refund was confirmed paid. Absent otherwise.
+  refundTxHash?: string;
+  settlementCheckedAt?: string;
 }
 
 export function buildCanonicalRecord(input: BuildRecordInput): CanonicalRecord {
@@ -175,6 +184,13 @@ export function buildCanonicalRecord(input: BuildRecordInput): CanonicalRecord {
     status: session.status,
     refunded: result.refunded === true,
     refundReason: result.refundReason ?? null,
+    // Refund evidence only when a refund was confirmed paid. Spread
+    // conditionally (rather than assigning undefined) so the keys are
+    // absent from the record — and therefore from the hash — otherwise.
+    ...(input.refundTxHash ? { refundTxHash: input.refundTxHash } : {}),
+    ...(input.settlementCheckedAt
+      ? { settlementCheckedAt: input.settlementCheckedAt }
+      : {}),
   };
 }
 

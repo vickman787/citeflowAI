@@ -64,7 +64,7 @@ export async function reconcileRefund(refund: Refund): Promise<'paid' | 'submitt
   const db = createAdminClient()
   const tx = await getCircleTransaction(refund.paid_transaction_id, refund.network)
   if (tx.state === 'COMPLETE' && tx.txHash) {
-    await db.from('pending_refunds').update({ status: 'paid', transaction_hash: tx.txHash, last_error: null }).eq('id', refund.id)
+    await db.from('pending_refunds').update({ status: 'paid', transaction_hash: tx.txHash, last_error: null, updated_at: new Date().toISOString() }).eq('id', refund.id)
     if (refund.session_id) await db.from('research_sessions').update({ status: 'refunded' })
       .eq('id', refund.session_id).eq('status', 'refund_pending')
     return 'paid'
