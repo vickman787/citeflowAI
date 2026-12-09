@@ -18,7 +18,7 @@ import { useNetwork } from '@/context/NetworkContext';
 // Configure Demo Video IDs
 const TESTNET_VIDEO_ID = 'yTErl_OAeyI';
 const MAINNET_VIDEO_ID = 'CzlEITXlk6w';
-const CONCORDIUM_VIDEO_ID = 'WGVtxnP8lsE'; // Concordium x402 demo (submission demo, recorded live Dec 6)
+const CONCORDIUM_VIDEO_ID = 'wsQCzEg9loM'; // Concordium x402 demo v2 (submission demo, recorded Dec 9, 2:56)
 
 export default function DocsPage() {
   const { network, networkId, setNetwork } = useNetwork();
