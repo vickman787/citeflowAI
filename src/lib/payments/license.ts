@@ -1,6 +1,7 @@
 import crypto from 'crypto'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { executeGatewayTransfer, getCircleTransaction } from './circle-api'
+import { checkSourceOwnership, revokeSource } from '@/lib/registration/ownership'
 import type { NetworkId } from '@/lib/network'
 
 export type LicenseResult = { status: 'confirmed' | 'submitted'; transactionId: string; txHash?: string }
@@ -28,6 +29,40 @@ async function submitPayout(authorizationId: string, recipient: string, amount: 
   return transactionId
 }
 
+export type PayoutReconcileOutcome = 'confirmed' | 'failed' | 'pending' | 'unknown'
+
+// Reconcile-first: before any retry, ask Circle what actually happened to
+// the recorded transfer. Mirrors reconcileRefund — the refund path already
+// did this correctly; payout retries did not, and re-submitted blindly.
+// 'unknown' means there is no recorded transfer to reconcile (or the lookup
+// is unavailable), and only then may the caller re-submit.
+export async function reconcilePayoutSettlement(authorizationId: string): Promise<PayoutReconcileOutcome> {
+  const db = createAdminClient()
+  const { data: settlement, error } = await db.from('payment_settlements')
+    .select('gateway_settlement_id, network, status')
+    .eq('authorization_id', authorizationId)
+    .single()
+  if (error || !settlement || !settlement.gateway_settlement_id) return 'unknown'
+  let tx
+  try {
+    tx = await getCircleTransaction(settlement.gateway_settlement_id, settlement.network)
+  } catch {
+    return 'unknown'
+  }
+  if (tx.state === 'COMPLETE' && tx.txHash) {
+    await db.from('payment_settlements').update({ status: 'confirmed', transaction_hash: tx.txHash })
+      .eq('authorization_id', authorizationId)
+    await db.from('payment_authorizations').update({ status: 'settled' }).eq('authorization_id', authorizationId)
+    return 'confirmed'
+  }
+  if (['FAILED', 'DENIED', 'CANCELLED'].includes(tx.state)) {
+    await db.from('payment_settlements').update({ status: 'failed' }).eq('authorization_id', authorizationId)
+    await db.from('payment_authorizations').update({ status: 'failed' }).eq('authorization_id', authorizationId)
+    return 'failed'
+  }
+  return 'pending'
+}
+
 export async function retryProcessingPayouts(): Promise<number> {
   const db = createAdminClient()
   const cutoff = new Date(Date.now() - 10 * 60_000).toISOString()
@@ -39,6 +74,21 @@ export async function retryProcessingPayouts(): Promise<number> {
   for (const row of data || []) {
     if (!row.recipient_wallet || !row.payout_amount_usdc || !['arc-testnet', 'arc-mainnet'].includes(row.network)) {
       console.error('Payout requires manual recovery: missing saved details', row.authorization_id)
+      continue
+    }
+    // Reconcile before retry: never re-submit a transfer Circle already
+    // completed, failed, or still has in flight ("do not pay again").
+    // Re-submit — with the same deterministic idempotency key — only when
+    // there is no recorded transfer to reconcile or the lookup is unavailable.
+    let outcome: PayoutReconcileOutcome = 'unknown'
+    try {
+      outcome = await reconcilePayoutSettlement(row.authorization_id)
+    } catch (error) {
+      console.error('Payout reconcile lookup failed', row.authorization_id, error)
+      outcome = 'unknown'
+    }
+    if (outcome !== 'unknown') {
+      console.log(`Payout ${row.authorization_id} reconciled as ${outcome}; skipping re-submission`)
       continue
     }
     try {
@@ -68,6 +118,28 @@ export async function settleCreatorLicense(authorizationId: string, sourceId: st
     payout_amount_usdc: amount, network,
   })
   if (ledgerError) throw new Error(`Could not create payout ledger: ${ledgerError.message}`)
+
+  // Live ownership re-check at payout time: the claim RPC already excludes
+  // sources whose stored status is not 'extracted', but the ownership proof
+  // itself can be removed after registration. Re-read it right before the
+  // money moves. Revoked → fail the payout and revoke the source; the
+  // answer is withheld like a grounding failure. Unknown (platform
+  // unreachable) → throw without changing state, so the retry job picks the
+  // payout up later.
+  const ownership = await checkSourceOwnership(sourceId, network)
+  if (ownership === 'revoked') {
+    await db.from('payment_settlements').update({ status: 'failed' }).eq('authorization_id', authorizationId)
+    await db.from('payment_authorizations').update({ status: 'failed' }).eq('authorization_id', authorizationId)
+    try {
+      await revokeSource(sourceId, 'ownership proof no longer live at payout time')
+    } catch (e) {
+      console.error('Could not mark source revoked', sourceId, e)
+    }
+    throw new Error('Source ownership revoked before payout; creator payment withheld')
+  }
+  if (ownership === 'unknown') {
+    throw new Error('Could not verify source ownership is still live; payout deferred for retry')
+  }
 
   // Leave the claim in processing if Circle's response is uncertain. A fresh
   // transfer could pay twice; reconciliation must inspect this authorization.

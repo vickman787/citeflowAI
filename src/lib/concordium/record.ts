@@ -182,6 +182,29 @@ export function hashCanonicalRecord(record: CanonicalRecord): string {
   return sha256Hex(stableStringify(record));
 }
 
+// A record is only anchorable once every payment in it is confirmed
+// on-chain. A paid citation whose payout hash is still null, or a researcher
+// payment with no tx hash while citations were paid, means the money is
+// still in flight — anchoring now would freeze an empty hash into the record
+// forever. 'failed' citations are excluded: their payment definitively
+// failed, so no hash will ever arrive and the record is honest as-is.
+export function recordHasUnconfirmedPayments(record: CanonicalRecord): boolean {
+  if (
+    record.citations.some(
+      (c) =>
+        Number(c.priceUsdc) > 0 &&
+        c.payoutTxHash === null &&
+        c.payoutStatus !== 'failed'
+    )
+  ) {
+    return true;
+  }
+  if (record.citations.length > 0 && record.payment.txHash === null) {
+    return true;
+  }
+  return false;
+}
+
 // Anchor payload: `CF1:<session-uuid>:<64-hex sha256>` — 105 bytes, well
 // under the 256-byte registerData limit. The UUID is the locator (from the
 // chain bytes alone a verifier knows which record to fetch); the hash is

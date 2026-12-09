@@ -15,6 +15,7 @@ import {
   getAnchorGrpcEndpoint,
   verifyAnchorOnChain,
 } from '@/lib/concordium/anchoring';
+import { checkOwnershipForCitations } from '@/lib/registration/ownership';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -73,6 +74,24 @@ export async function GET(request: NextRequest) {
 
   const { record, recordHash, payload } = expected;
 
+  // Current ownership status, re-read live at check time — not from the
+  // anchored snapshot. A record anchored before a revocation would otherwise
+  // still read all-pass. true = every cited source still live, false = at
+  // least one revoked, null = the check itself was undeterminable. Never
+  // fails the verification response: an error here reports null.
+  let ownershipStatusCurrent: boolean | null = null;
+  let ownershipCheckedAt = new Date().toISOString();
+  try {
+    const ownership = await checkOwnershipForCitations(
+      record.citations.map((c) => c.sourceId),
+      record.network
+    );
+    ownershipStatusCurrent = ownership.current;
+    ownershipCheckedAt = ownership.checkedAt;
+  } catch {
+    ownershipStatusCurrent = null;
+  }
+
   const { data: anchorRows } = await supabase
     .from('audit_events')
     .select('details, created_at')
@@ -95,7 +114,8 @@ export async function GET(request: NextRequest) {
           typeof anchorDetails?.reason === 'string' ? anchorDetails.reason : undefined,
         recordHash,
         record,
-        checks: { session_found: true, record_built: true, anchor_recorded: false, tx_finalized: false, data_matches: false },
+        checks: { session_found: true, record_built: true, anchor_recorded: false, tx_finalized: false, data_matches: false, ownership_status_current: ownershipStatusCurrent },
+        ownershipCheckedAt,
         verifyUrl: `/api/agent/research/verify?session=${sessionId}`,
       },
       { status: 200 }
@@ -116,7 +136,8 @@ export async function GET(request: NextRequest) {
         anchorTransaction: anchorTx,
         explorerUrl: `${ANCHOR_EXPLORER_BASE}${anchorTx}`,
         record,
-        checks: { session_found: true, record_built: true, anchor_recorded: true, tx_finalized: false, data_matches: false },
+        checks: { session_found: true, record_built: true, anchor_recorded: true, tx_finalized: false, data_matches: false, ownership_status_current: ownershipStatusCurrent },
+        ownershipCheckedAt,
         error: (e as Error)?.message || String(e),
         verifyUrl: `/api/agent/research/verify?session=${sessionId}`,
       },
@@ -144,7 +165,9 @@ export async function GET(request: NextRequest) {
         anchor_recorded: true,
         tx_finalized: chain.finalized,
         data_matches: chain.matches,
+        ownership_status_current: ownershipStatusCurrent,
       },
+      ownershipCheckedAt,
       verifyUrl: `/api/agent/research/verify?session=${sessionId}`,
     },
     { status: 200 }
