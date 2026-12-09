@@ -23,7 +23,7 @@ an x402 agent endpoint (`/api/agent/research`) and a bundled MCP server.
 4. Accountability anchoring of citation/payment records on Concordium
    (`registerData`, EU AI Act Art. 12 record keeping).
 5. Hosted MCP server + A2A endpoint serving the Agent Card.
-6. Submission artifacts: demo video (<=3 min), CCDExplorer links,
+6. Submission artifacts: demo video (2:56): [CiteFlow demo video](https://youtu.be/wsQCzEg9loM), CCDExplorer links,
    go-live plan.
 
 ## Base state (verified Dec 5, 2026)
