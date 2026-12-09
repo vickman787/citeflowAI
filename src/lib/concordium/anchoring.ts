@@ -268,7 +268,7 @@ async function loadSessionRecord(sessionId: string): Promise<LoadedSessionRecord
   if (error || !session || !session.result || typeof session.result !== 'object') {
     return null;
   }
-  const [{ data: decisions }, { data: sources }] = await Promise.all([
+  const [{ data: decisions }, { data: sources }, { data: refunds }] = await Promise.all([
     supabase
       .from('citation_decisions')
       .select('source_id, reasoning')
@@ -280,10 +280,26 @@ async function loadSessionRecord(sessionId: string): Promise<LoadedSessionRecord
       if (citedIds.length === 0) return { data: [] as never[] };
       return supabase.from('sources').select('id, url, title, price_usdc').in('id', citedIds);
     })(),
+    supabase
+      .from('pending_refunds')
+      .select('status, paid_transaction_id')
+      .eq('session_id', sessionId)
+      .order('created_at', { ascending: false })
+      .limit(1),
   ]);
+  // A confirmed refund is recorded in pending_refunds, not in the stored
+  // result: the dashboard flow only stamps result.refunded on the
+  // grounding-audit-rejected path, so a normal paid refund would otherwise
+  // read refunded:false on the verify page even though the money is back
+  // on chain. The refunds table is authoritative; reflect it here before
+  // building the record.
+  const result = session.result as BuildRecordInput['result'];
+  if ((refunds || []).some((r) => r.status === 'paid')) {
+    result.refunded = true;
+  }
   const input: BuildRecordInput = {
     session: session as BuildRecordInput['session'],
-    result: session.result as BuildRecordInput['result'],
+    result,
     decisions: (decisions || []) as BuildRecordInput['decisions'],
     sources: (sources || []) as BuildRecordInput['sources'],
   };
