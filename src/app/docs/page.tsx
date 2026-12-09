@@ -24,6 +24,11 @@ export default function DocsPage() {
   const isMainnet = networkId === 'arc-mainnet';
   const activeVideoId = isMainnet ? MAINNET_VIDEO_ID : TESTNET_VIDEO_ID;
 
+  // Docs-only view. 'arc' follows the global network (Arc Testnet / Arc
+  // Mainnet); 'concordium' is local to this page and never touches the
+  // global NetworkContext — the app's network stays on Arc underneath.
+  const [docsView, setDocsView] = React.useState<'arc' | 'concordium'>('arc');
+
   return (
     <div className="flex-1 flex flex-col pt-12 pb-24 content-container max-w-4xl mx-auto">
       {/* Header */}
@@ -40,9 +45,9 @@ export default function DocsPage() {
               Viewing for:
             </span>
             <button
-              onClick={() => setNetwork('arc-testnet')}
+              onClick={() => { setDocsView('arc'); setNetwork('arc-testnet'); }}
               className={`px-3 py-1 rounded-full transition-all ${
-                !isMainnet
+                docsView === 'arc' && !isMainnet
                   ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 font-bold border border-amber-500/30'
                   : 'text-[var(--color-soft-ink)] hover:text-[var(--color-ink)]'
               }`}
@@ -50,23 +55,55 @@ export default function DocsPage() {
               Arc Testnet
             </button>
             <button
-              onClick={() => setNetwork('arc-mainnet')}
+              onClick={() => { setDocsView('arc'); setNetwork('arc-mainnet'); }}
               className={`px-3 py-1 rounded-full transition-all ${
-                isMainnet
+                docsView === 'arc' && isMainnet
                   ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-500/30'
                   : 'text-[var(--color-soft-ink)] hover:text-[var(--color-ink)]'
               }`}
             >
               Arc Mainnet
             </button>
+            <button
+              onClick={() => setDocsView('concordium')}
+              className={`px-3 py-1 rounded-full transition-all ${
+                docsView === 'concordium'
+                  ? 'bg-sky-500/20 text-sky-700 dark:text-sky-300 font-bold border border-sky-500/30'
+                  : 'text-[var(--color-soft-ink)] hover:text-[var(--color-ink)]'
+              }`}
+            >
+              Concordium
+            </button>
           </div>
         </div>
 
         <p className="text-lg text-[var(--color-soft-ink)] mb-6">
-          Everything you need to know about using CiteFlowAI on <strong>{network.name}</strong>, whether you are researching topics or registering intellectual property.
+          {docsView === 'concordium' ? (
+            <>Everything you need to know about CiteFlowAI on <strong>Concordium</strong> — the trust and verification layer: agent registry, 1 CCD x402 payments, anchored records, and public verification. USDC settlement to creators still happens on Arc.</>
+          ) : (
+            <>Everything you need to know about using CiteFlowAI on <strong>{network.name}</strong>, whether you are researching topics or registering intellectual property.</>
+          )}
         </p>
 
+        {docsView === 'concordium' && (
+          <div className="p-4 rounded-lg border mb-8 flex items-center justify-between gap-4 bg-sky-500/10 border-sky-500/30 text-sky-900 dark:text-sky-200">
+            <div className="flex items-center gap-3">
+              <div className="w-2.5 h-2.5 rounded-full animate-pulse bg-sky-500" />
+              <div className="text-sm">
+                <span className="font-bold">Concordium Testnet</span> (Registry: <code className="font-mono">&lt;12802, 0&gt;</code> · Agent token: <code className="font-mono">1783</code> · Badge: <code className="font-mono">JyP9YYmdQng9y1zgQERtG</code>)
+                <span className="opacity-75 ml-2">
+                  — Trust and verification layer: registry, x402, and anchored records. USDC settlement to creators still happens on Arc.
+                </span>
+              </div>
+            </div>
+            <span className="text-xs font-mono font-semibold uppercase px-2 py-0.5 rounded bg-black/10 dark:bg-white/10">
+              Testnet
+            </span>
+          </div>
+        )}
+
         {/* Network Status Banner */}
+        {docsView === 'arc' && (
         <div className={`p-4 rounded-lg border mb-8 flex items-center justify-between gap-4 ${
           isMainnet 
             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-900 dark:text-emerald-200'
@@ -85,9 +122,10 @@ export default function DocsPage() {
             {network.badge}
           </span>
         </div>
+        )}
 
         {/* Video Guide */}
-        {activeVideoId && (
+        {docsView === 'arc' && activeVideoId && (
           <div className="relative w-full aspect-video rounded-xl overflow-hidden shadow-lg border border-[var(--color-border-subtle)]">
             <iframe
               src={`https://www.youtube.com/embed/${activeVideoId}`}
@@ -100,6 +138,7 @@ export default function DocsPage() {
         )}
       </div>
 
+      {docsView === 'arc' ? (
       <div className="space-y-16">
         
         {/* Section 1: Introduction */}
@@ -516,6 +555,90 @@ CITEFLOW_RESEARCH_URL = "https://citeflowai.xyz/api/agent/research"`}
         </section>
 
       </div>
+      ) : (
+      <div className="space-y-16">
+
+        {/* Section 1: Trusted agent registry + badge */}
+        <section className="space-y-6">
+          <div className="flex items-center gap-3 border-b border-[var(--color-border-subtle)] pb-2">
+            <CheckCircle className="text-[var(--color-olive)]" size={24} />
+            <h2 className="text-2xl font-serif font-bold text-[var(--color-ink)]">Trusted agent registry + badge</h2>
+          </div>
+          <div className="prose prose-lg text-[var(--color-ink)] font-sans leading-relaxed">
+            <p>
+              CiteFlowAI is registered as a trusted agent in the CIS-8004 Agent Registry on Concordium testnet — registry <code className="font-mono">&lt;12802, 0&gt;</code>, agent token <strong>1783</strong>.
+            </p>
+            <ul className="list-disc pl-5 space-y-2 mt-4">
+              <li><strong>Agent Card:</strong> machine-readable identity, capabilities, and payment details at <a href="https://citeflowai.xyz/.well-known/agent-card.json" target="_blank" rel="noopener noreferrer" className="text-[var(--color-signal-green)] underline">/.well-known/agent-card.json</a>.</li>
+              <li><strong>Verified by Concordium badge:</strong> <code className="font-mono">JyP9YYmdQng9y1zgQERtG</code>.</li>
+            </ul>
+            <p className="mt-4">
+              <a href="https://github.com/vickman787/citeflowAI/blob/main/docs/CONCORDIUM.md" target="_blank" rel="noopener noreferrer" className="text-[var(--color-signal-green)] underline font-semibold">Read the Concordium overview</a>
+            </p>
+          </div>
+        </section>
+
+        {/* Section 2: x402 in CCD */}
+        <section className="space-y-6">
+          <div className="flex items-center gap-3 border-b border-[var(--color-border-subtle)] pb-2">
+            <Coins className="text-[var(--color-olive)]" size={24} />
+            <h2 className="text-2xl font-serif font-bold text-[var(--color-ink)]">x402 in CCD</h2>
+          </div>
+          <div className="prose prose-lg text-[var(--color-ink)] font-sans leading-relaxed">
+            <p>
+              The same <code className="px-1.5 py-0.5 bg-[var(--color-panel-deep)] rounded text-sm">/api/agent/research</code> endpoint, paid in CCD instead of USDC: <strong>1 CCD per call</strong>.
+            </p>
+            <ul className="list-disc pl-5 space-y-2 mt-4">
+              <li>Paid through the keyless OpenTab facilitator (<a href="https://pay.useopentab.com/" target="_blank" rel="noopener noreferrer" className="text-[var(--color-signal-green)] underline">pay.useopentab.com</a>) — the sponsor pays the gas, so no private key is needed to pay. Seller token: <code className="font-mono">1783</code>.</li>
+              <li>Live proof: the demo&apos;s sponsored 1 CCD payment on the explorer — <a href="https://ccdexplorer.io/testnet/transaction/cfdae6dbb8cf71e875064a1e0481644727cf86ef5aba6f4b9d92dfe0dc40aea9" target="_blank" rel="noopener noreferrer" className="text-[var(--color-signal-green)] underline">view transaction cfdae6db…</a>.</li>
+              <li>Honest note: there is no automatic CCD refund in v1 — unspent budget is reconciled manually.</li>
+            </ul>
+            <p className="mt-4">
+              <a href="https://github.com/vickman787/citeflowAI/blob/main/docs/CONCORDIUM-X402-DESIGN.md" target="_blank" rel="noopener noreferrer" className="text-[var(--color-signal-green)] underline font-semibold">Read the Concordium x402 design</a>
+            </p>
+          </div>
+        </section>
+
+        {/* Section 3: Anchoring + public verify */}
+        <section className="space-y-6">
+          <div className="flex items-center gap-3 border-b border-[var(--color-border-subtle)] pb-2">
+            <Search className="text-[var(--color-olive)]" size={24} />
+            <h2 className="text-2xl font-serif font-bold text-[var(--color-ink)]">Anchoring + public verify</h2>
+          </div>
+          <div className="prose prose-lg text-[var(--color-ink)] font-sans leading-relaxed">
+            <p>
+              Every research record is hashed and anchored on Concordium with <code className="px-1.5 py-0.5 bg-[var(--color-panel-deep)] rounded text-sm">registerData</code>. Anyone can check a record with no login:
+            </p>
+            <pre className="bg-[var(--color-panel-deep)] border border-[var(--color-border-subtle)] rounded p-4 overflow-x-auto text-sm font-mono text-[var(--color-ink)]">
+{`GET /api/agent/research/verify?session=<uuid>`}
+            </pre>
+            <p className="mt-4">
+              Try the demo record — <a href="https://citeflowai.xyz/api/agent/research/verify?session=3fc2cdd4-922c-466b-bae6-4c3a8c400418" target="_blank" rel="noopener noreferrer" className="text-[var(--color-signal-green)] underline">open the live verify response</a>. All six checks pass: the record is anchored, the payments are confirmed, and source ownership is current.
+            </p>
+            <p className="mt-4">
+              <a href="https://github.com/vickman787/citeflowAI/blob/main/docs/CONCORDIUM-ANCHORING-DESIGN.md" target="_blank" rel="noopener noreferrer" className="text-[var(--color-signal-green)] underline font-semibold">Read the anchoring design</a>
+            </p>
+          </div>
+        </section>
+
+        {/* Section 4: MCP + A2A */}
+        <section className="space-y-6">
+          <div className="flex items-center gap-3 border-b border-[var(--color-border-subtle)] pb-2">
+            <Bot className="text-[var(--color-olive)]" size={24} />
+            <h2 className="text-2xl font-serif font-bold text-[var(--color-ink)]">MCP + A2A</h2>
+          </div>
+          <div className="prose prose-lg text-[var(--color-ink)] font-sans leading-relaxed">
+            <p>
+              CiteFlowAI&apos;s agent interfaces run on Concordium too: a hosted MCP server and A2A, so other agents can call CiteFlowAI and pay in CCD.
+            </p>
+            <p className="mt-4">
+              <a href="https://github.com/vickman787/citeflowAI/blob/main/docs/CONCORDIUM-MCP-A2A-DESIGN.md" target="_blank" rel="noopener noreferrer" className="text-[var(--color-signal-green)] underline font-semibold">Read the MCP + A2A design</a>
+            </p>
+          </div>
+        </section>
+
+      </div>
+      )}
     </div>
   );
 }
