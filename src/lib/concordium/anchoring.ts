@@ -31,7 +31,9 @@ import {
   buildCanonicalRecord,
   hashCanonicalRecord,
   parseAnchorPayload,
+  recordHasUnconfirmedPayments,
   type BuildRecordInput,
+  type CanonicalRecord,
 } from './record';
 
 export const ANCHOR_EVENT_TYPE = 'agent_concordium_anchor';
@@ -240,48 +242,32 @@ export async function verifyAnchorOnChain(
 export interface AnchorAttempt {
   ok: boolean;
   skipped?: boolean;
+  deferred?: boolean;
   reason?: string;
   transactionHash?: string;
   recordHash?: string;
   energyCost?: string;
 }
 
-// Anchor one stored research result. Idempotent: a session with an existing
-// anchor audit row is skipped. Returns ok:false with a reason instead of
-// throwing, so the caller can record the failure visibly.
-export async function anchorSessionResult(sessionId: string): Promise<AnchorAttempt> {
-  const supabase = createAdminClient();
+interface LoadedSessionRecord {
+  session: BuildRecordInput['session'];
+  result: BuildRecordInput['result'];
+  record: CanonicalRecord;
+  recordHash: string;
+}
 
-  const { data: session, error: sessionError } = await supabase
+// Load a session's stored result and build its canonical record. Shared by
+// the anchor path and the verify path, so both always hash the same record.
+async function loadSessionRecord(sessionId: string): Promise<LoadedSessionRecord | null> {
+  const supabase = createAdminClient();
+  const { data: session, error } = await supabase
     .from('research_sessions')
     .select('id, query, created_at, network, budget_usdc, payer_address, funding_transaction_id, status, result')
     .eq('id', sessionId)
     .single();
-  if (sessionError || !session) {
-    return { ok: false, reason: `session not found: ${sessionError?.message || sessionId}` };
+  if (error || !session || !session.result || typeof session.result !== 'object') {
+    return null;
   }
-  if (!session.result || typeof session.result !== 'object') {
-    return { ok: false, reason: 'session has no stored result to anchor' };
-  }
-
-  // Idempotency: one anchor per session. The partial unique index on
-  // (details->>'sessionId') is the atomic backstop for this check.
-  const { data: existing } = await supabase
-    .from('audit_events')
-    .select('id, details')
-    .eq('event_type', ANCHOR_EVENT_TYPE)
-    .eq('details->>sessionId', sessionId)
-    .limit(1);
-  if (existing && existing.length > 0) {
-    const details = (existing[0] as { details?: Record<string, unknown> }).details || {};
-    return {
-      ok: true,
-      skipped: true,
-      transactionHash: typeof details.transaction === 'string' ? details.transaction : undefined,
-      recordHash: typeof details.recordHash === 'string' ? details.recordHash : undefined,
-    };
-  }
-
   const [{ data: decisions }, { data: sources }] = await Promise.all([
     supabase
       .from('citation_decisions')
@@ -295,7 +281,6 @@ export async function anchorSessionResult(sessionId: string): Promise<AnchorAtte
       return supabase.from('sources').select('id, url, title, price_usdc').in('id', citedIds);
     })(),
   ]);
-
   const input: BuildRecordInput = {
     session: session as BuildRecordInput['session'],
     result: session.result as BuildRecordInput['result'],
@@ -303,15 +288,147 @@ export async function anchorSessionResult(sessionId: string): Promise<AnchorAtte
     sources: (sources || []) as BuildRecordInput['sources'],
   };
   const record = buildCanonicalRecord(input);
+  return { session: input.session, result: input.result, record, recordHash: hashCanonicalRecord(record) };
+}
+
+// A stored result can hold stale payout hashes: settleCreatorLicense polls
+// for 30s and then returns 'submitted', so a slow payout's hash lands in
+// the settlement ledger later, not in the stored result. Before hashing or
+// anchoring, overwrite null citation hashes with the live confirmed hashes
+// from payment_authorizations -> payment_settlements. Both the anchor path
+// and the verify path use this, so the record hash always matches — and a
+// session anchored before this fix with a stale hash gets a follow-up anchor
+// with the real hashes (see anchorSessionResult).
+async function enrichRecordWithConfirmedHashes(
+  sessionId: string,
+  record: CanonicalRecord
+): Promise<CanonicalRecord> {
+  const supabase = createAdminClient();
+  const { data: auths } = await supabase
+    .from('payment_authorizations')
+    .select('authorization_id, source_id')
+    .eq('session_id', sessionId);
+  if (!auths || auths.length === 0) return record;
+  const authIds = (auths as Array<{ authorization_id: string; source_id: string }>).map(
+    (a) => a.authorization_id
+  );
+  const { data: settlements } = await supabase
+    .from('payment_settlements')
+    .select('authorization_id, transaction_hash, status')
+    .in('authorization_id', authIds);
+  const confirmedBySource = new Map<string, string>();
+  const authById = new Map(
+    (auths as Array<{ authorization_id: string; source_id: string }>).map((a) => [
+      a.authorization_id,
+      a.source_id,
+    ])
+  );
+  for (const s of (settlements || []) as Array<{
+    authorization_id: string;
+    transaction_hash: string | null;
+    status: string;
+  }>) {
+    if (s.status === 'confirmed' && typeof s.transaction_hash === 'string' && s.transaction_hash) {
+      const sourceId = authById.get(s.authorization_id);
+      if (sourceId) confirmedBySource.set(sourceId, s.transaction_hash);
+    }
+  }
+  if (confirmedBySource.size === 0) return record;
+  let changed = false;
+  const citations = record.citations.map((c) => {
+    const hash = confirmedBySource.get(c.sourceId);
+    if (!c.payoutTxHash && hash) {
+      changed = true;
+      return { ...c, payoutTxHash: hash, payoutStatus: 'confirmed' };
+    }
+    return c;
+  });
+  return changed ? { ...record, citations } : record;
+}
+
+type AnchorAuditRow = { id: string; details?: Record<string, unknown> };
+
+// One anchor audit row per session: the partial unique index on
+// (details->>'sessionId') rejects a second insert. Follow-up anchors and
+// deferred retries therefore update the existing row in place instead of
+// inserting a new one. Verify reads the latest row, so the newest anchor
+// always wins.
+async function writeAnchorAuditRow(
+  sessionId: string,
+  details: Record<string, unknown>,
+  existingRowId?: string
+): Promise<void> {
+  const supabase = createAdminClient();
+  if (existingRowId) {
+    await supabase.from('audit_events').update({ details }).eq('id', existingRowId);
+    return;
+  }
+  await supabase.from('audit_events').insert({
+    event_type: ANCHOR_EVENT_TYPE,
+    details,
+  });
+}
+
+// Anchor one stored research result. Idempotent: a session with a confirmed
+// anchor for the same record hash is skipped. Returns ok:false with a reason
+// instead of throwing, so the caller can record the failure visibly.
+export async function anchorSessionResult(sessionId: string): Promise<AnchorAttempt> {
+  const supabase = createAdminClient();
+
+  const loaded = await loadSessionRecord(sessionId);
+  if (!loaded) {
+    return { ok: false, reason: 'session has no stored result to anchor' };
+  }
+  const enriched = await enrichRecordWithConfirmedHashes(sessionId, loaded.record);
+  const record = enriched;
   const recordHash = hashCanonicalRecord(record);
   const payload = buildAnchorPayload(sessionId, recordHash);
 
+  // Idempotency: skip only on a confirmed anchor for this exact record hash.
+  // A confirmed anchor for a different hash means the record changed since
+  // anchoring (slow payout hashes filled in) — a follow-up anchor replaces
+  // it. Failed/deferred rows never block a retry.
+  const { data: existingRows } = await supabase
+    .from('audit_events')
+    .select('id, details')
+    .eq('event_type', ANCHOR_EVENT_TYPE)
+    .eq('details->>sessionId', sessionId)
+    .order('created_at', { ascending: false })
+    .limit(1);
+  const existingRow = (existingRows?.[0] as AnchorAuditRow | undefined) || null;
+  const existingDetails = existingRow?.details || {};
+  if (
+    existingDetails.status === 'confirmed' &&
+    typeof existingDetails.recordHash === 'string' &&
+    existingDetails.recordHash === recordHash
+  ) {
+    return {
+      ok: true,
+      skipped: true,
+      transactionHash: typeof existingDetails.transaction === 'string' ? existingDetails.transaction : undefined,
+      recordHash,
+    };
+  }
+
+  // Anchor only after confirmation: a record with payments still in flight
+  // would freeze an empty hash into the chain. Defer instead — the daily
+  // disburse run retries deferred sessions once their payouts confirm.
+  if (recordHasUnconfirmedPayments(record)) {
+    await writeAnchorAuditRow(
+      sessionId,
+      { sessionId, recordHash, status: 'deferred', reason: 'payments_unconfirmed' },
+      existingRow?.id
+    );
+    return { ok: false, deferred: true, reason: 'payments_unconfirmed', recordHash };
+  }
+
   const config = getAnchorConfig();
   if (!config) {
-    await supabase.from('audit_events').insert({
-      event_type: ANCHOR_EVENT_TYPE,
-      details: { sessionId, recordHash, status: 'failed', reason: 'anchor_not_configured' },
-    });
+    await writeAnchorAuditRow(
+      sessionId,
+      { sessionId, recordHash, status: 'failed', reason: 'anchor_not_configured' },
+      existingRow?.id
+    );
     return { ok: false, reason: 'anchor_not_configured' };
   }
 
@@ -323,16 +440,17 @@ export async function anchorSessionResult(sessionId: string): Promise<AnchorAtte
       submission = await submitAnchor(config, payload);
     } catch (e: unknown) {
       const reason = (e as Error)?.message || String(e);
-      await supabase.from('audit_events').insert({
-        event_type: ANCHOR_EVENT_TYPE,
-        details: { sessionId, recordHash, status: 'failed', reason },
-      });
+      await writeAnchorAuditRow(
+        sessionId,
+        { sessionId, recordHash, status: 'failed', reason },
+        existingRow?.id
+      );
       console.error(`Anchor failed for session ${sessionId}:`, reason);
       return { ok: false, reason, recordHash };
     }
-    await supabase.from('audit_events').insert({
-      event_type: ANCHOR_EVENT_TYPE,
-      details: {
+    await writeAnchorAuditRow(
+      sessionId,
+      {
         sessionId,
         recordHash,
         status: 'confirmed',
@@ -340,12 +458,13 @@ export async function anchorSessionResult(sessionId: string): Promise<AnchorAtte
         blockHash: submission.blockHash,
         energyCost: submission.energyCost,
       },
-    });
+      existingRow?.id
+    );
     // Mirror the anchor reference onto the stored result so the verify
     // endpoint (and any reader of the session) finds it without a second
     // table lookup.
     const mirrored = {
-      ...(session.result as Record<string, unknown>),
+      ...(loaded.result as Record<string, unknown>),
       anchor: {
         transaction: submission.transactionHash,
         recordHash,
@@ -396,40 +515,63 @@ export function queueResearchAnchor(sessionId: string): void {
 }
 
 // Rebuild the expected anchor payload for a session (used by the verify
-// endpoint). Returns null when the session has no stored result.
+// endpoint). Returns null when the session has no stored result. Uses the
+// same load + enrichment as the anchor path, so the hash always matches.
 export async function expectedAnchorForSession(
   sessionId: string
 ): Promise<{ record: ReturnType<typeof buildCanonicalRecord>; recordHash: string; payload: Buffer } | null> {
-  const supabase = createAdminClient();
-  const { data: session, error } = await supabase
-    .from('research_sessions')
-    .select('id, query, created_at, network, budget_usdc, payer_address, funding_transaction_id, status, result')
-    .eq('id', sessionId)
-    .single();
-  if (error || !session || !session.result || typeof session.result !== 'object') {
-    return null;
-  }
-  const [{ data: decisions }, { data: sources }] = await Promise.all([
-    supabase
-      .from('citation_decisions')
-      .select('source_id, reasoning')
-      .eq('session_id', sessionId),
-    (async () => {
-      const citedIds = [
-        ...new Set(((session.result as { citationsUsed?: Array<{ id: string }> }).citationsUsed || []).map((c) => c.id)),
-      ];
-      if (citedIds.length === 0) return { data: [] as never[] };
-      return supabase.from('sources').select('id, url, title, price_usdc').in('id', citedIds);
-    })(),
-  ]);
-  const record = buildCanonicalRecord({
-    session: session as BuildRecordInput['session'],
-    result: session.result as BuildRecordInput['result'],
-    decisions: (decisions || []) as BuildRecordInput['decisions'],
-    sources: (sources || []) as BuildRecordInput['sources'],
-  });
+  const loaded = await loadSessionRecord(sessionId);
+  if (!loaded) return null;
+  const record = await enrichRecordWithConfirmedHashes(sessionId, loaded.record);
   const recordHash = hashCanonicalRecord(record);
   return { record, recordHash, payload: buildAnchorPayload(sessionId, recordHash) };
+}
+
+export interface DeferredAnchorSummary {
+  attempted: number;
+  anchored: number;
+  deferred: number;
+  skipped: number;
+  failed: number;
+}
+
+// Retry sessions whose anchor was deferred (payments still unconfirmed) and
+// sessions whose record changed since anchoring (slow payout hashes filled
+// in). Called from the daily disburse run, after payout reconciliation, so a
+// payout that confirms later gets anchored with real hashes on the next run.
+// Deferred rows are tried first; confirmed rows are re-checked and skipped
+// when the record hash still matches.
+export async function anchorDeferredSessions(limit = 50): Promise<DeferredAnchorSummary> {
+  const supabase = createAdminClient();
+  const summary: DeferredAnchorSummary = { attempted: 0, anchored: 0, deferred: 0, skipped: 0, failed: 0 };
+  const sessionIds: string[] = [];
+  for (const status of ['deferred', 'confirmed'] as const) {
+    const { data: rows } = await supabase
+      .from('audit_events')
+      .select('details')
+      .eq('event_type', ANCHOR_EVENT_TYPE)
+      .eq('details->>status', status)
+      .limit(limit);
+    for (const row of rows || []) {
+      const id = (row as { details?: Record<string, unknown> }).details?.sessionId;
+      if (typeof id === 'string' && !sessionIds.includes(id)) sessionIds.push(id);
+    }
+    if (sessionIds.length >= limit) break;
+  }
+  for (const sessionId of sessionIds.slice(0, limit)) {
+    summary.attempted++;
+    try {
+      const attempt = await anchorSessionResult(sessionId);
+      if (attempt.skipped) summary.skipped++;
+      else if (attempt.deferred) summary.deferred++;
+      else if (attempt.ok) summary.anchored++;
+      else summary.failed++;
+    } catch (e) {
+      summary.failed++;
+      console.error(`Deferred anchor failed for session ${sessionId}:`, e);
+    }
+  }
+  return summary;
 }
 
 export { parseAnchorPayload };

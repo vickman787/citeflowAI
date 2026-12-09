@@ -4,6 +4,7 @@ import { claimRefund, claimRefunds, processClaimedRefund, queueRefund, reconcile
 import { createAdminClient } from '@/utils/supabase/admin'
 import { getCircleTransaction } from '@/lib/payments/circle-api'
 import { retryProcessingPayouts } from '@/lib/payments/license'
+import { anchorDeferredSessions } from '@/lib/concordium/anchoring'
 import { DEAD_FUNDING_STATES, inspectUserFunding } from '@/lib/payments/user-funding'
 
 export async function GET(request: NextRequest) {
@@ -98,7 +99,18 @@ export async function GET(request: NextRequest) {
     }
 
     const sweep = await autoDisburseGatewayBalance('arc-mainnet')
-    return NextResponse.json({ refunds, reconciled, retriedPayouts, confirmedPayouts, fundingReconciled, sweepReconciled, sweep })
+
+    // Anchor sessions whose anchor was deferred (payments still unconfirmed
+    // when the session completed) now that payouts have been reconciled,
+    // and follow-up anchor any record whose payout hashes filled in since.
+    let anchorDeferred: Awaited<ReturnType<typeof anchorDeferredSessions>> | null = null
+    try {
+      anchorDeferred = await anchorDeferredSessions()
+    } catch (error: any) {
+      console.error('Deferred anchor run failed', error)
+      anchorDeferred = { attempted: 0, anchored: 0, deferred: 0, skipped: 0, failed: 0 }
+    }
+    return NextResponse.json({ refunds, reconciled, retriedPayouts, confirmedPayouts, fundingReconciled, sweepReconciled, sweep, anchorDeferred })
   } catch (error: any) {
     return NextResponse.json({ error: error.message || 'Treasury reconciliation failed' }, { status: 500 })
   }

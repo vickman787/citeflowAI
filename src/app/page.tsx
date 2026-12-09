@@ -103,6 +103,32 @@ export default async function LandingPage() {
               Register your work
             </Link>
           </div>
+
+          {/* Verify any anchored record — public, no login needed. */}
+          <div className="mt-10 font-mono text-sm border border-[var(--color-border-strong)] rounded-sm p-4 bg-[var(--color-panel-deep)]">
+            <div className="text-xs text-[var(--color-faint)] mb-3">
+              $ verify --session &lt;uuid&gt; — check any anchored record, no login needed
+            </div>
+            <form action="/api/agent/research/verify" method="get" className="flex flex-col sm:flex-row gap-2">
+              <input
+                name="session"
+                required
+                placeholder="3fc2cdd4-922c-466b-bae6-4c3a8c400418"
+                className="input-field flex-1"
+              />
+              <button type="submit" className="btn btn-secondary">
+                Verify record
+              </button>
+            </form>
+            <div className="mt-3 text-xs">
+              <Link
+                href="/api/agent/research/verify?session=3fc2cdd4-922c-466b-bae6-4c3a8c400418"
+                className="underline text-[var(--color-signal-green)]"
+              >
+                Try the demo record →
+              </Link>
+            </div>
+          </div>
         </section>
       </LiveLedger>
     </div>
