@@ -17,17 +17,23 @@ import { useNetwork } from '@/context/NetworkContext';
 
 // Configure Demo Video IDs
 const TESTNET_VIDEO_ID = 'yTErl_OAeyI';
-const MAINNET_VIDEO_ID = 'CzlEITXlk6w'; 
+const MAINNET_VIDEO_ID = 'CzlEITXlk6w';
+const CONCORDIUM_VIDEO_ID = 'WGVtxnP8lsE'; // Concordium x402 demo (submission demo, recorded live Dec 6)
 
 export default function DocsPage() {
   const { network, networkId, setNetwork } = useNetwork();
   const isMainnet = networkId === 'arc-mainnet';
-  const activeVideoId = isMainnet ? MAINNET_VIDEO_ID : TESTNET_VIDEO_ID;
-
   // Docs-only view. 'arc' follows the global network (Arc Testnet / Arc
   // Mainnet); 'concordium' is local to this page and never touches the
   // global NetworkContext — the app's network stays on Arc underneath.
   const [docsView, setDocsView] = React.useState<'arc' | 'concordium'>('arc');
+
+  const activeVideoId = docsView === 'concordium'
+    ? CONCORDIUM_VIDEO_ID
+    : isMainnet ? MAINNET_VIDEO_ID : TESTNET_VIDEO_ID;
+  const activeVideoTitle = docsView === 'concordium'
+    ? 'CiteFlowAI Concordium x402 Demo'
+    : `CiteFlowAI ${network.name} Video Guide`;
 
   return (
     <div className="flex-1 flex flex-col pt-12 pb-24 content-container max-w-4xl mx-auto">
@@ -125,11 +131,11 @@ export default function DocsPage() {
         )}
 
         {/* Video Guide */}
-        {docsView === 'arc' && activeVideoId && (
+        {activeVideoId && (
           <div className="relative w-full aspect-video rounded-xl overflow-hidden shadow-lg border border-[var(--color-border-subtle)]">
             <iframe
               src={`https://www.youtube.com/embed/${activeVideoId}`}
-              title={`CiteFlowAI ${network.name} Video Guide`}
+              title={activeVideoTitle}
               className="absolute top-0 left-0 w-full h-full"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
               allowFullScreen
