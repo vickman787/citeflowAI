@@ -29,6 +29,18 @@ import {
 
 export type OwnershipStatus = 'current' | 'revoked' | 'unknown';
 
+// Aggregate human-readable reason for each aggregate status, for the public
+// verify response. Revoked and unknown both fail closed for payment, but
+// they mean different things: revoked = the proof is gone (the source
+// stops being paid until it re-registers); unknown = the proof could not
+// be read at check time (the payout is held for retry, the source is not
+// marked revoked).
+export const OWNERSHIP_REASONS: Record<OwnershipStatus, string> = {
+  current: "All cited sources' ownership proofs are live.",
+  revoked: "At least one cited source's ownership proof is no longer live.",
+  unknown: 'Ownership of at least one cited source could not be determined.',
+};
+
 export interface SourceOwnershipRow {
   id: string;
   url: string;
@@ -117,20 +129,29 @@ export async function checkSourceOwnership(
 
 // Batch check for a record's citations. current is true only when every
 // cited source is still live, false when any is revoked, and null when the
-// check itself was undeterminable (any 'unknown', none revoked).
+// check itself was undeterminable (any 'unknown', none revoked). status
+// says the same thing explicitly — 'current' | 'revoked' | 'unknown' —
+// with a human-readable reason, so consumers of the public verify response
+// do not have to infer that null means "could not determine". The payout
+// path treats revoked and unknown differently (revoked marks the source
+// revoked; unknown leaves state alone for retry), but both fail closed.
 export async function checkOwnershipForCitations(
   sourceIds: string[],
   network: string
-): Promise<{ current: boolean | null; checkedAt: string }> {
+): Promise<{ current: boolean | null; status: OwnershipStatus; reason: string; checkedAt: string }> {
   const checkedAt = new Date().toISOString();
   const uniqueIds = [...new Set(sourceIds.filter(Boolean))];
-  if (uniqueIds.length === 0) return { current: true, checkedAt };
+  if (uniqueIds.length === 0) {
+    return { current: true, status: 'current', reason: OWNERSHIP_REASONS.current, checkedAt };
+  }
   const db = createAdminClient();
   const { data, error } = await db
     .from('sources')
     .select('id, url, creator_id, status, network')
     .in('id', uniqueIds);
-  if (error || !data) return { current: null, checkedAt };
+  if (error || !data) {
+    return { current: null, status: 'unknown', reason: OWNERSHIP_REASONS.unknown, checkedAt };
+  }
   const byId = new Map((data as SourceOwnershipRow[]).map((s) => [s.id, s]));
   let sawUnknown = false;
   for (const id of uniqueIds) {
@@ -140,10 +161,15 @@ export async function checkOwnershipForCitations(
       continue;
     }
     const status = await checkSourceOwnershipRow(row, network);
-    if (status === 'revoked') return { current: false, checkedAt };
+    if (status === 'revoked') {
+      return { current: false, status: 'revoked', reason: OWNERSHIP_REASONS.revoked, checkedAt };
+    }
     if (status === 'unknown') sawUnknown = true;
   }
-  return { current: sawUnknown ? null : true, checkedAt };
+  if (sawUnknown) {
+    return { current: null, status: 'unknown', reason: OWNERSHIP_REASONS.unknown, checkedAt };
+  }
+  return { current: true, status: 'current', reason: OWNERSHIP_REASONS.current, checkedAt };
 }
 
 // Flip a source to the revoked state. Requires migration
