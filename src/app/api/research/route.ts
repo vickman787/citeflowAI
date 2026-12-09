@@ -4,6 +4,7 @@ import { createAdminClient } from '@/utils/supabase/admin'
 import { createClient } from '@/utils/supabase/server'
 import { initiateUserControlledWalletsClient } from '@circle-fin/user-controlled-wallets'
 import { getCircleCredentials } from '@/lib/circle-credentials'
+import { queueResearchAnchor } from '@/lib/concordium/anchoring'
 import { z } from 'zod'
 import { DEAD_FUNDING_STATES, inspectUserFunding } from '@/lib/payments/user-funding'
 import type { NetworkId } from '@/lib/network'
@@ -184,6 +185,14 @@ export async function POST(request: NextRequest) {
         }
       }
     })
+
+    // Anchor the record after the response: queueResearchAnchor runs in
+    // after(), once the streaming response finishes and the result is saved
+    // inside stream.start(). Sessions that never complete return early with
+    // no audit row; sessions whose payments are still unconfirmed defer to
+    // the daily disburse run. Without this, dashboard research never anchors
+    // even though the design anchors every completed research answer.
+    queueResearchAnchor(session.id)
 
     return new Response(stream, {
       headers: {
