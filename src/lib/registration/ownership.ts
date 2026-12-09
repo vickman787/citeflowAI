@@ -86,7 +86,11 @@ export async function checkSourceOwnershipRow(
       .select('creator_id')
       .eq('platform', resolved.platform)
       .eq('identifier', resolved.identifier)
-      .eq('network', network)
+      // Identity rows are keyed by the SOURCE's Arc network (arc-testnet /
+      // arc-mainnet) — never by the payment rail. Callers may pass a payment
+      // network such as 'concordium-testnet', which no identity row has, so
+      // look up by the source row's own network instead.
+      .eq('network', row.network)
       .maybeSingle();
     if (error) return 'unknown';
     identity = data;
