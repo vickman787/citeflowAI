@@ -37,6 +37,16 @@ CiteFlow AI is payable by humans through the web terminal, and by autonomous age
 * **x402 agent endpoint and agent integrations:** `/api/agent/research` is a spec compliant, agent payable HTTP 402 endpoint. Call it with OKX Agentic Wallet, the direct Gateway SDK, or the `citeflow_research` tool from the bundled [MCP server](mcp-server/README.md).
   * Circle Agent Wallet is paused for public Arc Mainnet use. If testing it internally or on testnet, calls must include `refundAddress=<agent-wallet-sca>` in the endpoint URL, using the same SCA passed to `circle services pay --address`. Circle signs Gateway payments with a backing EOA, but CiteFlow AI refunds unspent budget only to the user-controlled Agent Wallet SCA.
 
+## Concordium Integration
+
+Concordium is CiteFlow AI's trust and verification layer: agent identity, 1 CCD payments, and anchored, publicly verifiable research records. Registry and anchoring run on Concordium testnet; USDC settlement to creators still happens on Arc.
+
+* **Trusted agent registry + badge:** CiteFlow AI is registered in the CIS-8004 Agent Registry on Concordium testnet (registry `<12802, 0>`, agent token 1783), with a machine-readable Agent Card and a "Verified by Concordium" badge. See [docs/CONCORDIUM.md](docs/CONCORDIUM.md).
+* **x402 in CCD:** the same `/api/agent/research` endpoint accepts **1 CCD per call** through the keyless OpenTab facilitator (sponsor pays gas, no key needed). Live proof: [the demo's sponsored 1 CCD payment](https://ccdexplorer.io/testnet/transaction/cfdae6dbb8cf71e875064a1e0481644727cf86ef5aba6f4b9d92dfe0dc40aea9). See [docs/CONCORDIUM-X402-DESIGN.md](docs/CONCORDIUM-X402-DESIGN.md).
+* **Anchoring:** every research record is hashed and anchored on Concordium with `registerData`. See [docs/CONCORDIUM-ANCHORING-DESIGN.md](docs/CONCORDIUM-ANCHORING-DESIGN.md).
+* **Public verify:** anyone can check a record with no login at `GET /api/agent/research/verify?session=<uuid>` — try the [demo record](https://citeflowai.xyz/api/agent/research/verify?session=3fc2cdd4-922c-466b-bae6-4c3a8c400418), where all six checks pass: anchored, payments confirmed, source ownership current.
+* **MCP + A2A:** hosted MCP and A2A run on Concordium too. See [docs/CONCORDIUM-MCP-A2A-DESIGN.md](docs/CONCORDIUM-MCP-A2A-DESIGN.md).
+
 ## Primitives for builders (open source)
 
 * **`src/lib/ai/research-agent.ts`**: the LLM orchestration loop: evaluates source relevance, decides what to cite, and drives the payment ledger.
