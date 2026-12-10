@@ -79,7 +79,7 @@ export async function getResearchSessionStatus(
     verifyUrl,
     transaction,
     explorerUrl: transaction
-      ? `https://testnet.ccdexplorer.io/transaction/${transaction}`
+      ? `https://ccdexplorer.io/testnet/transaction/${transaction}`
       : undefined,
   };
 
