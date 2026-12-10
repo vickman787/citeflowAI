@@ -38,7 +38,7 @@ and the x402 rail are not changed by this work.
   bytes that were registered. Verification = fetch the tx from the node,
   extract `dataRegistered.data`, compare with the expected anchor bytes.
   No key is needed for reads. Explorer link for humans:
-  `https://testnet.ccdexplorer.io/transaction/<hash>`.
+  `https://ccdexplorer.io/testnet/transaction/<hash>`.
 - Energy: `Transaction.getEnergyCost(tx)` computes the total (execution +
   signature + size). No separate estimation call is needed.
 - Node client gotcha (found by the probe): `credentials` must come from the

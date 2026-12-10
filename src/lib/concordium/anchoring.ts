@@ -38,7 +38,7 @@ import {
 
 export const ANCHOR_EVENT_TYPE = 'agent_concordium_anchor';
 export const CONCORDIUM_TESTNET_GRPC_DEFAULT = 'grpc.testnet.concordium.com:20000';
-export const ANCHOR_EXPLORER_BASE = 'https://testnet.ccdexplorer.io/transaction/';
+export const ANCHOR_EXPLORER_BASE = 'https://ccdexplorer.io/testnet/transaction/';
 export const ANCHOR_FINALIZE_TIMEOUT_MS = 60_000;
 const ANCHOR_NONCE_RETRIES = 3;
 

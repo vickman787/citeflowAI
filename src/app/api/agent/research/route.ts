@@ -315,7 +315,7 @@ export async function GET(request: NextRequest) {
               status: 'funding_pending',
               transactionId: ccdSettlement.transaction,
               transaction: ccdSettlement.transaction,
-              explorer: `https://testnet.ccdexplorer.io/transaction/${ccdSettlement.transaction}`,
+              explorer: `https://ccdexplorer.io/testnet/transaction/${ccdSettlement.transaction}`,
               message: 'Payment settlement could not be confirmed. Do not pay again; the transaction may have landed and will be reconciled.',
             },
             { status: 202 }
@@ -438,7 +438,7 @@ export async function GET(request: NextRequest) {
             status: 'working',
             sessionId: ccdSession.id,
             transaction: ccdSettlement.transaction,
-            explorer: `https://testnet.ccdexplorer.io/transaction/${ccdSettlement.transaction}`,
+            explorer: `https://ccdexplorer.io/testnet/transaction/${ccdSettlement.transaction}`,
             verifyUrl: `/api/agent/research/verify?session=${ccdSession.id}`,
             message: 'Research started. Poll the session for the completed answer.',
           },
@@ -465,7 +465,7 @@ export async function GET(request: NextRequest) {
           citationsUsed: ccdResult.citationsUsed,
           purchasedSources: ccdResult.purchasedSources,
           transaction: ccdSettlement.transaction,
-          explorer: `https://testnet.ccdexplorer.io/transaction/${ccdSettlement.transaction}`,
+          explorer: `https://ccdexplorer.io/testnet/transaction/${ccdSettlement.transaction}`,
           verifyUrl: `/api/agent/research/verify?session=${ccdSession.id}`,
         },
         {
